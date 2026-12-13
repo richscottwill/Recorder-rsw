@@ -1,0 +1,332 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Reusable Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOptionalValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]*$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBoundedStringList(arr, maxCount, maxItemLen) {
+      return arr is list
+        && arr.size() <= maxCount
+        && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= maxItemLen));
+    }
+
+    // Validation Blueprint: UserProfile
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'defaultActionId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'defaultActionId', 'defaultRecipientEmail',
+          'smartRoutingEnabled', 'routingDeliveryMode', 'pinnedMemoryIds',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.displayName is string
+        && data.displayName.size() <= 120
+        && isOptionalValidId(data.defaultActionId)
+        && (!('defaultRecipientEmail' in data) || (data.defaultRecipientEmail is string && data.defaultRecipientEmail.size() <= 254))
+        && (!('smartRoutingEnabled' in data) || data.smartRoutingEnabled is bool)
+        && (!('routingDeliveryMode' in data) || data.routingDeliveryMode in ['auto_send', 'confirm_one_tap'])
+        && (!('pinnedMemoryIds' in data) || isBoundedStringList(data.pinnedMemoryIds, 5, 128))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: SmartRoutingRule
+    function isValidRoutingRule(data) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'description', 'destinationEmail',
+          'actionId', 'enabled', 'sortOrder', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'description', 'destinationEmail',
+          'actionId', 'enabled', 'sortOrder', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.description is string && data.description.size() <= 300
+        && data.destinationEmail is string && data.destinationEmail.size() <= 254
+        && isOptionalValidId(data.actionId)
+        && data.enabled is bool
+        && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 1000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: ContextFile
+    function isValidContextFile(data) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'mimeType', 'kind', 'sizeBytes',
+          'textContent', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'mimeType', 'kind', 'sizeBytes',
+          'textContent', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 120
+        && data.kind in ['text', 'pdf', 'image']
+        && data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 50000000
+        && data.textContent is string && data.textContent.size() <= 24000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: TriggeredAction
+    function isValidTriggeredAction(data) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'description', 'geminiPrompt', 'triggerMode',
+          'outputFormat', 'webhookUrl', 'isDefault', 'runCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'description', 'engine', 'geminiPrompt', 'triggerMode',
+          'outputFormat', 'webhookUrl', 'isDefault', 'runCount', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.description is string && data.description.size() <= 300
+        && (!('engine' in data) || data.engine in ['gemini', 'antigravity'])
+        && data.geminiPrompt is string && data.geminiPrompt.size() >= 1 && data.geminiPrompt.size() <= 4000
+        && data.triggerMode in ['auto_after_stop', 'manual_confirm']
+        && data.outputFormat in ['structured_brief', 'email_draft', 'task_checklist', 'json_payload']
+        && data.webhookUrl is string && data.webhookUrl.size() <= 500
+        && data.isDefault is bool
+        && data.runCount is int && data.runCount >= 0 && data.runCount <= 1000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: RecordingSession
+    function isValidRecordingSession(data) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'durationSec', 'transcript', 'summary',
+          'keyPoints', 'actionItems', 'topics', 'bookmarks', 'status',
+          'triggeredActionId', 'triggeredActionName', 'actionOutput',
+          'actionSummaryLine', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'source', 'title', 'durationSec', 'transcript', 'summary',
+          'keyPoints', 'actionItems', 'topics', 'bookmarks', 'status',
+          'triggeredActionId', 'triggeredActionName', 'actionOutput',
+          'actionSummaryLine', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && (!('source' in data) || data.source in ['google_recorder', 'google_meet'])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 86400
+        && data.transcript is string && data.transcript.size() <= 60000
+        && data.summary is string && data.summary.size() <= 4000
+        && isBoundedStringList(data.keyPoints, 25, 500)
+        && isBoundedStringList(data.actionItems, 25, 500)
+        && isBoundedStringList(data.topics, 10, 80)
+        && isBoundedStringList(data.bookmarks, 20, 200)
+        && data.status in ['saved', 'action_dispatched', 'archived']
+        && isOptionalValidId(data.triggeredActionId)
+        && data.triggeredActionName is string && data.triggeredActionName.size() <= 100
+        && data.actionOutput is string && data.actionOutput.size() <= 30000
+        && data.actionSummaryLine is string && data.actionSummaryLine.size() <= 300
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Collection: /users/{userId}
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && userId == request.auth.uid;
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && userId == request.auth.uid
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update default armed action, displayName, recipient email, routing prefs, or pinned memory
+          incoming().diff(existing()).affectedKeys().hasOnly(['defaultActionId', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['defaultRecipientEmail', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['smartRoutingEnabled', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['routingDeliveryMode', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['smartRoutingEnabled', 'routingDeliveryMode', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['pinnedMemoryIds', 'updatedAt'])
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(userId) && userId == request.auth.uid;
+    }
+
+    // Collection: /routingRules/{ruleId}
+    match /routingRules/{ruleId} {
+      allow get: if isSignedIn() && isValidId(ruleId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(ruleId)
+        && isValidRoutingRule(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(ruleId)
+        && isValidRoutingRule(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update Smart Routing rule fields
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'description', 'destinationEmail', 'actionId', 'enabled', 'sortOrder', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(ruleId) && existing().ownerId == request.auth.uid;
+    }
+
+    // Collection: /contextFiles/{fileId}
+    match /contextFiles/{fileId} {
+      allow get: if isSignedIn() && isValidId(fileId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(fileId)
+        && isValidContextFile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(fileId)
+        && isValidContextFile(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update extracted textContent or display name
+          incoming().diff(existing()).affectedKeys().hasOnly(['textContent', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt'])
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(fileId) && existing().ownerId == request.auth.uid;
+    }
+
+    // Collection: /triggeredActions/{actionId}
+    match /triggeredActions/{actionId} {
+      allow get: if isSignedIn() && isValidId(actionId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(actionId)
+        && isValidTriggeredAction(incoming())
+        && 'engine' in incoming()
+        && incoming().runCount == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(actionId)
+        && isValidTriggeredAction(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Edit triggered action configuration
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'description', 'engine', 'geminiPrompt', 'triggerMode', 'outputFormat', 'webhookUrl', 'updatedAt'
+          ])
+          // Action: Toggle default armed state
+          || incoming().diff(existing()).affectedKeys().hasOnly(['isDefault', 'updatedAt'])
+          // Action: Increment execution run count
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['runCount', 'updatedAt'])
+            && incoming().runCount == existing().runCount + 1
+          )
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(actionId) && existing().ownerId == request.auth.uid;
+    }
+
+    // Collection: /recordings/{recordingId}
+    match /recordings/{recordingId} {
+      allow get: if isSignedIn() && isValidId(recordingId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(recordingId)
+        && isValidRecordingSession(incoming())
+        && 'source' in incoming()
+        && incoming().status in ['saved', 'action_dispatched']
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(recordingId)
+        && isValidRecordingSession(incoming())
+        && existing().ownerId == request.auth.uid
+        && existing().status != 'archived'
+        && incoming().ownerId == existing().ownerId
+        && (!('source' in existing()) || incoming().source == existing().source)
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Record Gemini or Antigravity triggered action dispatch output
+          (
+            incoming().status == 'action_dispatched'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'triggeredActionId', 'triggeredActionName', 'actionOutput', 'actionSummaryLine', 'updatedAt'
+            ])
+          )
+          // Action: Archive session (terminal state lock)
+          || (
+            incoming().status == 'archived'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+          // Action: Clear or update transcript text on a non-archived session
+          || incoming().diff(existing()).affectedKeys().hasOnly(['transcript', 'updatedAt'])
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(recordingId) && existing().ownerId == request.auth.uid;
+    }
+  }
+}

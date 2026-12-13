@@ -1,0 +1,393 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User preferences for Recorder Flow, including default armed action, preferred email recipient, Smart Routing preferences, and pinned session memory IDs.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the user."
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Display name of the user."
+        },
+        "defaultActionId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]*$",
+          "description": "ID of the default armed triggered action."
+        },
+        "defaultRecipientEmail": {
+          "type": "string",
+          "maxLength": 254,
+          "description": "Optional preferred email address for sending transcripts."
+        },
+        "smartRoutingEnabled": {
+          "type": "boolean",
+          "description": "Whether One-Touch Smart Routing is enabled for this user."
+        },
+        "routingDeliveryMode": {
+          "type": "string",
+          "enum": ["auto_send", "confirm_one_tap"],
+          "description": "Whether routed transcripts auto-send or prompt for 1-tap confirmation."
+        },
+        "pinnedMemoryIds": {
+          "type": "array",
+          "description": "Bounded list of up to 5 pinned recording session IDs for cross-session memory."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was last updated."
+        }
+      },
+      "required": ["uid", "displayName", "defaultActionId", "createdAt", "updatedAt"]
+    },
+    "SmartRoutingRule": {
+      "title": "SmartRoutingRule",
+      "description": "A user-configured Smart Routing destination rule synced across desktop and mobile devices.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Short destination label (e.g. Work Meeting)."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Topics or conversation cues that should route to this destination."
+        },
+        "destinationEmail": {
+          "type": "string",
+          "maxLength": 254,
+          "description": "Target email address for this routing rule."
+        },
+        "actionId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]*$",
+          "description": "Optional paired triggered action ID."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether this routing rule is active."
+        },
+        "sortOrder": {
+          "type": "integer",
+          "description": "Display order of the routing rule."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "description",
+        "destinationEmail",
+        "actionId",
+        "enabled",
+        "sortOrder",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ContextFile": {
+      "title": "ContextFile",
+      "description": "A persistent context file (verbatim text or Gemini-extracted text/OCR for PDFs and images) synced across devices to ground notes and actions.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Original filename."
+        },
+        "mimeType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "MIME type of the original file."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["text", "pdf", "image"],
+          "description": "File category."
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "description": "Original file size in bytes."
+        },
+        "textContent": {
+          "type": "string",
+          "maxLength": 24000,
+          "description": "Extracted text content or OCR summary stored compactly without raw binary blobs."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "mimeType",
+        "kind",
+        "sizeBytes",
+        "textContent",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TriggeredAction": {
+      "title": "TriggeredAction",
+      "description": "A user-configured Gemini or Antigravity triggered action that receives the transcript and AI notes after a recording or Meet import.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Short human-readable name for the triggered action."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Brief description of what this triggered action produces."
+        },
+        "engine": {
+          "type": "string",
+          "enum": ["gemini", "antigravity"],
+          "description": "Execution backend: standard Gemini model or Antigravity managed agent."
+        },
+        "geminiPrompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000,
+          "description": "Instruction template accepting {{transcript}}, {{notes}}, and {{title}}."
+        },
+        "triggerMode": {
+          "type": "string",
+          "enum": ["auto_after_stop", "manual_confirm"],
+          "description": "Whether to execute automatically when recording stops or await 1-tap confirmation."
+        },
+        "outputFormat": {
+          "type": "string",
+          "enum": ["structured_brief", "email_draft", "task_checklist", "json_payload"],
+          "description": "Preferred output formatting mode."
+        },
+        "webhookUrl": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional HTTPS webhook endpoint to forward the output."
+        },
+        "isDefault": {
+          "type": "boolean",
+          "description": "Whether this action is armed by default on the Recorder widget."
+        },
+        "runCount": {
+          "type": "integer",
+          "description": "Number of times this triggered action has been executed."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "description",
+        "engine",
+        "geminiPrompt",
+        "triggerMode",
+        "outputFormat",
+        "webhookUrl",
+        "isDefault",
+        "runCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RecordingSession": {
+      "title": "RecordingSession",
+      "description": "A Google Recorder or Google Meet transcript session with AI-generated notes and Gemini/Antigravity triggered action output.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "source": {
+          "type": "string",
+          "enum": ["google_recorder", "google_meet"],
+          "description": "Origin of the transcript (Google Recorder or Google Meet)."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Title of the recording or meeting session."
+        },
+        "durationSec": {
+          "type": "number",
+          "description": "Duration of the recording in seconds."
+        },
+        "transcript": {
+          "type": "string",
+          "maxLength": 60000,
+          "description": "Full text transcript."
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "AI-generated executive summary."
+        },
+        "keyPoints": {
+          "type": "array",
+          "description": "AI-generated key points (max 25 strings)."
+        },
+        "actionItems": {
+          "type": "array",
+          "description": "AI-generated follow-up action items (max 25 strings)."
+        },
+        "topics": {
+          "type": "array",
+          "description": "Detected topic labels (max 10 strings)."
+        },
+        "bookmarks": {
+          "type": "array",
+          "description": "Timestamped moments bookmarked during recording (max 20 strings)."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["saved", "action_dispatched", "archived"],
+          "description": "Lifecycle status of the session. 'archived' is a terminal state."
+        },
+        "triggeredActionId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]*$",
+          "description": "ID of the triggered action executed on this session."
+        },
+        "triggeredActionName": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Name of the triggered action executed on this session."
+        },
+        "actionOutput": {
+          "type": "string",
+          "maxLength": 30000,
+          "description": "Generated output from Gemini or Antigravity."
+        },
+        "actionSummaryLine": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "One-line summary of the triggered action output."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "source",
+        "title",
+        "durationSec",
+        "transcript",
+        "summary",
+        "keyPoints",
+        "actionItems",
+        "topics",
+        "bookmarks",
+        "status",
+        "triggeredActionId",
+        "triggeredActionName",
+        "actionOutput",
+        "actionSummaryLine",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user settings, Smart Routing preferences, pinned memory IDs, and default transcript email recipient."
+    },
+    "/routingRules/{ruleId}": {
+      "schema": { "$ref": "#/entities/SmartRoutingRule" },
+      "description": "Private user Smart Routing destination rules synced across desktop and mobile."
+    },
+    "/contextFiles/{fileId}": {
+      "schema": { "$ref": "#/entities/ContextFile" },
+      "description": "Private persistent context files (verbatim text or Gemini-extracted PDF/image text) synced across devices."
+    },
+    "/triggeredActions/{actionId}": {
+      "schema": { "$ref": "#/entities/TriggeredAction" },
+      "description": "User-defined Gemini and Antigravity triggered action templates."
+    },
+    "/recordings/{recordingId}": {
+      "schema": { "$ref": "#/entities/RecordingSession" },
+      "description": "Saved Google Recorder and Google Meet transcripts, AI notes, and triggered action outputs."
+    }
+  }
+}

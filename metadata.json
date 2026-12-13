@@ -1,0 +1,6 @@
+{
+  "name": "Recorder Flow",
+  "description": "A Google Recorder widget with real-time AI note-taking and automatic post-recording handoff to your Gemini triggered actions.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
