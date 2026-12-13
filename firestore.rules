@@ -128,6 +128,47 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    // Validation Blueprint: MeetingCategory
+    function isValidMeetingCategory(data) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'description', 'regularAttendees', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'description', 'regularAttendees', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.description is string && data.description.size() <= 300
+        && isBoundedStringList(data.regularAttendees, 25, 80)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: SpeakerProfile
+    function isValidSpeakerProfile(data) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'role', 'company', 'email', 'notes',
+          'aliases', 'categoryIds', 'isSelf', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'role', 'company', 'email', 'notes',
+          'aliases', 'categoryIds', 'isSelf', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.role is string && data.role.size() <= 120
+        && data.company is string && data.company.size() <= 120
+        && data.email is string && data.email.size() <= 160
+        && data.notes is string && data.notes.size() <= 2000
+        && isBoundedStringList(data.aliases, 20, 60)
+        && isBoundedStringList(data.categoryIds, 40, 128)
+        && data.isSelf is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // Validation Blueprint: RecordingSession
     function isValidRecordingSession(data) {
       return data.keys().hasAll([
@@ -137,15 +178,17 @@ service cloud.firestore {
           'actionSummaryLine', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ownerId', 'source', 'title', 'durationSec', 'transcript', 'summary',
-          'keyPoints', 'actionItems', 'topics', 'bookmarks', 'status',
-          'triggeredActionId', 'triggeredActionName', 'actionOutput',
+          'ownerId', 'source', 'title', 'categoryId', 'categoryName', 'durationSec',
+          'transcript', 'summary', 'keyPoints', 'actionItems', 'topics', 'bookmarks',
+          'status', 'triggeredActionId', 'triggeredActionName', 'actionOutput',
           'actionSummaryLine', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
         && data.ownerId == request.auth.uid
         && (!('source' in data) || data.source in ['google_recorder', 'google_meet'])
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && (!('categoryId' in data) || isOptionalValidId(data.categoryId))
+        && (!('categoryName' in data) || (data.categoryName is string && data.categoryName.size() <= 80))
         && data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 86400
         && data.transcript is string && data.transcript.size() <= 60000
         && data.summary is string && data.summary.size() <= 4000
@@ -287,6 +330,74 @@ service cloud.firestore {
       allow delete: if isVerifiedUser() && isValidId(actionId) && existing().ownerId == request.auth.uid;
     }
 
+    // Collection: /categories/{categoryId}
+    match /categories/{categoryId} {
+      allow get: if isSignedIn() && isValidId(categoryId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(categoryId)
+        && isValidMeetingCategory(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(categoryId)
+        && isValidMeetingCategory(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Edit category name, description, and regular attendees
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'description', 'regularAttendees', 'updatedAt'
+          ])
+          // Action: Update regular attendee roster
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'regularAttendees', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(categoryId) && existing().ownerId == request.auth.uid;
+    }
+
+    // Collection: /speakers/{speakerId}
+    match /speakers/{speakerId} {
+      allow get: if isSignedIn() && isValidId(speakerId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(speakerId)
+        && isValidSpeakerProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(speakerId)
+        && isValidSpeakerProfile(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Edit speaker profile details, aliases, and connected categories
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'role', 'company', 'email', 'notes', 'aliases', 'categoryIds', 'isSelf', 'updatedAt'
+          ])
+          // Action: Update connected category IDs
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'categoryIds', 'updatedAt'
+          ])
+          // Action: Update deterministic speaker aliases
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'aliases', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(speakerId) && existing().ownerId == request.auth.uid;
+    }
+
     // Collection: /recordings/{recordingId}
     match /recordings/{recordingId} {
       allow get: if isSignedIn() && isValidId(recordingId) && existing().ownerId == request.auth.uid;
@@ -322,8 +433,10 @@ service cloud.firestore {
             incoming().status == 'archived'
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
           )
-          // Action: Clear or update transcript text on a non-archived session
+          // Action: Edit or clear transcript text (including speaker identification edits)
           || incoming().diff(existing()).affectedKeys().hasOnly(['transcript', 'updatedAt'])
+          // Action: Tag or re-categorize session
+          || incoming().diff(existing()).affectedKeys().hasOnly(['categoryId', 'categoryName', 'updatedAt'])
         );
 
       allow delete: if isVerifiedUser() && isValidId(recordingId) && existing().ownerId == request.auth.uid;

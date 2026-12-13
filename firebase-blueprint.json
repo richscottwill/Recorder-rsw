@@ -280,6 +280,17 @@
           "maxLength": 160,
           "description": "Title of the recording or meeting session."
         },
+        "categoryId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]*$",
+          "description": "Optional MeetingCategory ID assigned to this recording."
+        },
+        "categoryName": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Optional display name snapshot of the assigned MeetingCategory."
+        },
         "durationSec": {
           "type": "number",
           "description": "Duration of the recording in seconds."
@@ -366,6 +377,126 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "MeetingCategory": {
+      "title": "MeetingCategory",
+      "description": "A user-defined meeting category with regular attendees and description for grouping transcripts and generating ongoing briefings.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name of the meeting category (e.g. Executive 1:1s, Client Sync)."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Optional description or recurring purpose of meetings in this category."
+        },
+        "regularAttendees": {
+          "type": "array",
+          "description": "Bounded list of up to 25 people who generally attend meetings in this category."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "description",
+        "regularAttendees",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SpeakerProfile": {
+      "title": "SpeakerProfile",
+      "description": "A user-managed speaker profile with contact details, deterministic auto-identification aliases, and linked meeting categories.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Canonical speaker display name (e.g. John Miller)."
+        },
+        "role": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Role or job title."
+        },
+        "company": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Team, department, or company."
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Email address used for deterministic speaker resolution."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 2000,
+          "description": "User notes about this speaker."
+        },
+        "aliases": {
+          "type": "array",
+          "description": "Bounded list of up to 20 alias labels mapped deterministically to this speaker."
+        },
+        "categoryIds": {
+          "type": "array",
+          "description": "Bounded list of up to 40 MeetingCategory IDs connected to this speaker."
+        },
+        "isSelf": {
+          "type": "boolean",
+          "description": "Whether this speaker profile represents the app owner."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "role",
+        "company",
+        "email",
+        "notes",
+        "aliases",
+        "categoryIds",
+        "isSelf",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -385,9 +516,17 @@
       "schema": { "$ref": "#/entities/TriggeredAction" },
       "description": "User-defined Gemini and Antigravity triggered action templates."
     },
+    "/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/MeetingCategory" },
+      "description": "User-defined meeting categories with regular attendee rosters for speaker labeling and ongoing category briefings."
+    },
+    "/speakers/{speakerId}": {
+      "schema": { "$ref": "#/entities/SpeakerProfile" },
+      "description": "User-managed speaker profiles with deterministic aliases, details, and linked meeting categories."
+    },
     "/recordings/{recordingId}": {
       "schema": { "$ref": "#/entities/RecordingSession" },
-      "description": "Saved Google Recorder and Google Meet transcripts, AI notes, and triggered action outputs."
+      "description": "Saved Google Recorder and Google Meet transcripts, AI notes, category tags, and triggered action outputs."
     }
   }
 }

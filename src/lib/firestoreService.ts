@@ -18,10 +18,12 @@ import type {
   ActionEngine,
   ActionOutputFormat,
   ContextAttachment,
+  MeetingCategory,
   RecordingSession,
   RecordingStatus,
   RoutingDeliveryMode,
   SmartRoutingRule,
+  SpeakerProfile,
   TranscriptSource,
   TriggeredAction,
   TriggerMode,
@@ -57,6 +59,18 @@ export const LIMITS = {
   maxListItemLen: 500,
   maxTopicLen: 80,
   maxBookmarkLen: 200,
+  categoryName: 80,
+  categoryDescription: 300,
+  maxCategoryAttendees: 25,
+  attendeeName: 80,
+  speakerName: 80,
+  speakerRole: 120,
+  speakerCompany: 120,
+  speakerEmail: 160,
+  speakerNotes: 2000,
+  maxSpeakerAliases: 20,
+  speakerAliasLen: 60,
+  maxSpeakerCategories: 40,
 } as const;
 
 export function generateSafeId(prefix: string): string {
@@ -567,6 +581,14 @@ export function subscribeRecordings(
           ownerId: String(data.ownerId ?? uid),
           source: (data.source as TranscriptSource) === 'google_meet' ? 'google_meet' : 'google_recorder',
           title: String(data.title ?? 'Untitled Recording'),
+          categoryId:
+            typeof data.categoryId === 'string' && data.categoryId.trim()
+              ? data.categoryId.trim().slice(0, LIMITS.id)
+              : undefined,
+          categoryName:
+            typeof data.categoryName === 'string' && data.categoryName.trim()
+              ? data.categoryName.trim().slice(0, LIMITS.categoryName)
+              : undefined,
           durationSec: typeof data.durationSec === 'number' ? data.durationSec : 0,
           transcript: String(data.transcript ?? ''),
           summary: String(data.summary ?? ''),
@@ -605,12 +627,19 @@ export async function createRecordingSession(
   const safeTriggeredId = OPTIONAL_ID_PATTERN.test(input.triggeredActionId)
     ? input.triggeredActionId.slice(0, LIMITS.id)
     : '';
+  const rawCategoryId = (input.categoryId || '').trim();
+  const safeCategoryId = OPTIONAL_ID_PATTERN.test(rawCategoryId)
+    ? rawCategoryId.slice(0, LIMITS.id)
+    : '';
+  const safeCategoryName = (input.categoryName || '').trim().slice(0, LIMITS.categoryName);
 
   try {
     await setDoc(doc(db, 'recordings', id), {
       ownerId: uid,
       source: input.source === 'google_meet' ? 'google_meet' : 'google_recorder',
       title: input.title.trim().slice(0, LIMITS.recordingTitle) || 'Untitled Recording',
+      categoryId: safeCategoryId,
+      categoryName: safeCategoryName,
       durationSec: Math.min(86400, Math.max(0, Math.round(input.durationSec))),
       transcript: input.transcript.slice(0, LIMITS.transcript),
       summary: input.summary.slice(0, LIMITS.summary),
@@ -680,6 +709,275 @@ export async function clearRecordingTranscript(id: string): Promise<void> {
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateRecordingTranscript(id: string, transcript: string): Promise<void> {
+  const path = `recordings/${id}`;
+  try {
+    await updateDoc(doc(db, 'recordings', id), {
+      transcript: transcript.slice(0, LIMITS.transcript),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateRecordingCategory(
+  id: string,
+  categoryId: string,
+  categoryName: string
+): Promise<void> {
+  const path = `recordings/${id}`;
+  const cleanId = categoryId.trim();
+  const safeCategoryId = OPTIONAL_ID_PATTERN.test(cleanId) ? cleanId.slice(0, LIMITS.id) : '';
+  const safeCategoryName = categoryName.trim().slice(0, LIMITS.categoryName);
+  try {
+    await updateDoc(doc(db, 'recordings', id), {
+      categoryId: safeCategoryId,
+      categoryName: safeCategoryName,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export function subscribeCategories(
+  uid: string,
+  onData: (categories: MeetingCategory[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const colPath = 'categories';
+  const q = query(collection(db, colPath), where('ownerId', '==', uid), limit(40));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: MeetingCategory[] = snapshot.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          ownerId: String(data.ownerId ?? uid),
+          name: String(data.name ?? 'Category').slice(0, LIMITS.categoryName),
+          description: String(data.description ?? '').slice(0, LIMITS.categoryDescription),
+          regularAttendees: Array.isArray(data.regularAttendees)
+            ? data.regularAttendees
+                .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+                .map((x) => x.trim().slice(0, LIMITS.attendeeName))
+                .slice(0, LIMITS.maxCategoryAttendees)
+            : [],
+          createdAtMs: toMillis(data.createdAt),
+          updatedAtMs: toMillis(data.updatedAt),
+        };
+      });
+      items.sort((a, b) => a.name.localeCompare(b.name));
+      onData(items);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, colPath);
+      } catch (wrapped) {
+        if (onError && wrapped instanceof Error) onError(wrapped);
+      }
+    }
+  );
+}
+
+export async function createMeetingCategory(
+  uid: string,
+  input: {
+    name: string;
+    description: string;
+    regularAttendees: string[];
+  }
+): Promise<string> {
+  const id = generateSafeId('cat');
+  const path = `categories/${id}`;
+  try {
+    await setDoc(doc(db, 'categories', id), {
+      ownerId: uid,
+      name: input.name.trim().slice(0, LIMITS.categoryName) || 'Untitled Category',
+      description: input.description.trim().slice(0, LIMITS.categoryDescription),
+      regularAttendees: sanitizeStringArray(
+        input.regularAttendees,
+        LIMITS.maxCategoryAttendees,
+        LIMITS.attendeeName
+      ),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateMeetingCategory(
+  id: string,
+  input: {
+    name: string;
+    description: string;
+    regularAttendees: string[];
+  }
+): Promise<void> {
+  const path = `categories/${id}`;
+  try {
+    await updateDoc(doc(db, 'categories', id), {
+      name: input.name.trim().slice(0, LIMITS.categoryName) || 'Untitled Category',
+      description: input.description.trim().slice(0, LIMITS.categoryDescription),
+      regularAttendees: sanitizeStringArray(
+        input.regularAttendees,
+        LIMITS.maxCategoryAttendees,
+        LIMITS.attendeeName
+      ),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteMeetingCategory(id: string): Promise<void> {
+  const path = `categories/${id}`;
+  try {
+    await deleteDoc(doc(db, 'categories', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeSpeakers(
+  uid: string,
+  onData: (speakers: SpeakerProfile[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const colPath = 'speakers';
+  const q = query(collection(db, colPath), where('ownerId', '==', uid), limit(100));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: SpeakerProfile[] = snapshot.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          ownerId: String(data.ownerId ?? uid),
+          name: String(data.name ?? 'Speaker').slice(0, LIMITS.speakerName),
+          role: String(data.role ?? '').slice(0, LIMITS.speakerRole),
+          company: String(data.company ?? '').slice(0, LIMITS.speakerCompany),
+          email: String(data.email ?? '').slice(0, LIMITS.speakerEmail),
+          notes: String(data.notes ?? '').slice(0, LIMITS.speakerNotes),
+          aliases: Array.isArray(data.aliases)
+            ? data.aliases
+                .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+                .map((x) => x.trim().slice(0, LIMITS.speakerAliasLen))
+                .slice(0, LIMITS.maxSpeakerAliases)
+            : [],
+          categoryIds: Array.isArray(data.categoryIds)
+            ? data.categoryIds
+                .filter((x): x is string => typeof x === 'string' && ID_PATTERN.test(x))
+                .slice(0, LIMITS.maxSpeakerCategories)
+            : [],
+          isSelf: Boolean(data.isSelf),
+          createdAtMs: toMillis(data.createdAt),
+          updatedAtMs: toMillis(data.updatedAt),
+        };
+      });
+      items.sort((a, b) => a.name.localeCompare(b.name));
+      onData(items);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, colPath);
+      } catch (wrapped) {
+        if (onError && wrapped instanceof Error) onError(wrapped);
+      }
+    }
+  );
+}
+
+export async function createSpeakerProfile(
+  uid: string,
+  input: {
+    name: string;
+    role: string;
+    company: string;
+    email: string;
+    notes: string;
+    aliases: string[];
+    categoryIds: string[];
+    isSelf?: boolean;
+  }
+): Promise<string> {
+  const id = generateSafeId('spk');
+  const path = `speakers/${id}`;
+  const safeCategoryIds = Array.from(
+    new Set(input.categoryIds.filter((cid) => typeof cid === 'string' && ID_PATTERN.test(cid)))
+  ).slice(0, LIMITS.maxSpeakerCategories);
+
+  try {
+    await setDoc(doc(db, 'speakers', id), {
+      ownerId: uid,
+      name: input.name.trim().slice(0, LIMITS.speakerName) || 'Speaker',
+      role: input.role.trim().slice(0, LIMITS.speakerRole),
+      company: input.company.trim().slice(0, LIMITS.speakerCompany),
+      email: input.email.trim().slice(0, LIMITS.speakerEmail),
+      notes: input.notes.trim().slice(0, LIMITS.speakerNotes),
+      aliases: sanitizeStringArray(input.aliases, LIMITS.maxSpeakerAliases, LIMITS.speakerAliasLen),
+      categoryIds: safeCategoryIds,
+      isSelf: Boolean(input.isSelf),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateSpeakerProfile(
+  id: string,
+  input: {
+    name: string;
+    role: string;
+    company: string;
+    email: string;
+    notes: string;
+    aliases: string[];
+    categoryIds: string[];
+    isSelf?: boolean;
+  }
+): Promise<void> {
+  const path = `speakers/${id}`;
+  const safeCategoryIds = Array.from(
+    new Set(input.categoryIds.filter((cid) => typeof cid === 'string' && ID_PATTERN.test(cid)))
+  ).slice(0, LIMITS.maxSpeakerCategories);
+
+  try {
+    await updateDoc(doc(db, 'speakers', id), {
+      name: input.name.trim().slice(0, LIMITS.speakerName) || 'Speaker',
+      role: input.role.trim().slice(0, LIMITS.speakerRole),
+      company: input.company.trim().slice(0, LIMITS.speakerCompany),
+      email: input.email.trim().slice(0, LIMITS.speakerEmail),
+      notes: input.notes.trim().slice(0, LIMITS.speakerNotes),
+      aliases: sanitizeStringArray(input.aliases, LIMITS.maxSpeakerAliases, LIMITS.speakerAliasLen),
+      categoryIds: safeCategoryIds,
+      isSelf: Boolean(input.isSelf),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteSpeakerProfile(id: string): Promise<void> {
+  const path = `speakers/${id}`;
+  try {
+    await deleteDoc(doc(db, 'speakers', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 

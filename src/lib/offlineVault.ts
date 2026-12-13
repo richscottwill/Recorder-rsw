@@ -1,9 +1,12 @@
 import type {
   ActionExecutionResult,
+  CategoryBriefing,
   ContextAttachment,
   ExtractedNotes,
+  MeetingCategory,
   MemorySearchResult,
   RecordingSession,
+  SpeakerProfile,
   TriggeredAction,
 } from '../types';
 import { STARTER_TRIGGERED_ACTIONS } from './starterActions';
@@ -12,9 +15,42 @@ const OFFLINE_ONLY_KEY = 'recorder_flow_offline_only';
 const LOCAL_RECORDINGS_KEY = 'recorder_flow_local_recordings_v1';
 const LOCAL_ACTIONS_KEY = 'recorder_flow_local_actions_v1';
 const LOCAL_CONTEXT_KEY = 'recorder_flow_local_context_v1';
+const LOCAL_CATEGORIES_KEY = 'recorder_flow_categories_v1';
+const LOCAL_SPEAKERS_KEY = 'recorder_flow_speakers_v1';
+const CATEGORY_BRIEFINGS_KEY = 'recorder_flow_category_briefings_v1';
 const IMPORTED_INBOX_KEY = 'recorder_flow_vault_imported_inbox_v1';
 const DEFAULT_DRIVE_FOLDER_KEY = 'recorder_flow_default_drive_folder_v1';
 const DISMISSED_AUTOLOAD_KEY = 'recorder_flow_dismissed_autoload_ids_v1';
+
+export const STARTER_CATEGORIES: MeetingCategory[] = [
+  {
+    id: 'cat_team_sync',
+    ownerId: 'local',
+    name: 'Team Standup',
+    description: 'Recurring team status updates, blockers, and sprint deliverables.',
+    regularAttendees: [],
+    createdAtMs: 1700000001000,
+    updatedAtMs: 1700000001000,
+  },
+  {
+    id: 'cat_one_on_one',
+    ownerId: 'local',
+    name: '1:1 Check-ins',
+    description: 'Direct coaching, feedback, career goals, and personal follow-ups.',
+    regularAttendees: [],
+    createdAtMs: 1700000002000,
+    updatedAtMs: 1700000002000,
+  },
+  {
+    id: 'cat_client_calls',
+    ownerId: 'local',
+    name: 'Client & Partner Calls',
+    description: 'External stakeholder meetings, scope discussions, and commitments.',
+    regularAttendees: [],
+    createdAtMs: 1700000003000,
+    updatedAtMs: 1700000003000,
+  },
+];
 
 const IDB_NAME = 'recorder_flow_local_vault_db';
 const IDB_STORE = 'handles';
@@ -273,6 +309,106 @@ export function saveLocalContextFiles(files: ContextAttachment[]): void {
   }
 }
 
+export function loadLocalCategories(): MeetingCategory[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_CATEGORIES_KEY);
+    if (!raw) return STARTER_CATEGORIES;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return STARTER_CATEGORIES;
+    return parsed
+      .filter((c): c is MeetingCategory => Boolean(c && typeof c.id === 'string' && typeof c.name === 'string'))
+      .slice(0, 40)
+      .map((c) => ({
+        id: c.id,
+        ownerId: c.ownerId || 'local',
+        name: c.name.trim().slice(0, 80) || 'Category',
+        description: typeof c.description === 'string' ? c.description.slice(0, 300) : '',
+        regularAttendees: Array.isArray(c.regularAttendees)
+          ? c.regularAttendees
+              .filter((a): a is string => typeof a === 'string' && a.trim().length > 0)
+              .map((a) => a.trim().slice(0, 80))
+              .slice(0, 25)
+          : [],
+        createdAtMs: typeof c.createdAtMs === 'number' ? c.createdAtMs : Date.now(),
+        updatedAtMs: typeof c.updatedAtMs === 'number' ? c.updatedAtMs : Date.now(),
+      }));
+  } catch {
+    return STARTER_CATEGORIES;
+  }
+}
+
+export function saveLocalCategories(categories: MeetingCategory[]): void {
+  try {
+    localStorage.setItem(LOCAL_CATEGORIES_KEY, JSON.stringify(categories.slice(0, 40)));
+  } catch {
+    // Ignore quota error
+  }
+}
+
+export function loadCategoryBriefingCache(): Record<string, CategoryBriefing> {
+  try {
+    const raw = localStorage.getItem(CATEGORY_BRIEFINGS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, CategoryBriefing>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveCategoryBriefingCache(cache: Record<string, CategoryBriefing>): void {
+  try {
+    localStorage.setItem(CATEGORY_BRIEFINGS_KEY, JSON.stringify(cache));
+  } catch {
+    // Ignore quota error
+  }
+}
+
+export function loadLocalSpeakers(): SpeakerProfile[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_SPEAKERS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((s): s is SpeakerProfile => Boolean(s && typeof s.id === 'string' && typeof s.name === 'string'))
+      .slice(0, 100)
+      .map((s) => ({
+        id: s.id,
+        ownerId: s.ownerId || 'local',
+        name: s.name.trim().slice(0, 80) || 'Speaker',
+        role: typeof s.role === 'string' ? s.role.slice(0, 120) : '',
+        company: typeof s.company === 'string' ? s.company.slice(0, 120) : '',
+        email: typeof s.email === 'string' ? s.email.slice(0, 160) : '',
+        notes: typeof s.notes === 'string' ? s.notes.slice(0, 2000) : '',
+        aliases: Array.isArray(s.aliases)
+          ? s.aliases
+              .filter((a): a is string => typeof a === 'string' && a.trim().length > 0)
+              .map((a) => a.trim().slice(0, 60))
+              .slice(0, 20)
+          : [],
+        categoryIds: Array.isArray(s.categoryIds)
+          ? s.categoryIds
+              .filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+              .slice(0, 40)
+          : [],
+        isSelf: Boolean(s.isSelf),
+        createdAtMs: typeof s.createdAtMs === 'number' ? s.createdAtMs : Date.now(),
+        updatedAtMs: typeof s.updatedAtMs === 'number' ? s.updatedAtMs : Date.now(),
+      }));
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalSpeakers(speakers: SpeakerProfile[]): void {
+  try {
+    localStorage.setItem(LOCAL_SPEAKERS_KEY, JSON.stringify(speakers.slice(0, 100)));
+  } catch {
+    // Ignore quota error
+  }
+}
+
 function loadImportedInboxKeys(): Set<string> {
   try {
     const raw = localStorage.getItem(IMPORTED_INBOX_KEY);
@@ -310,15 +446,22 @@ export function buildSessionFileName(session: RecordingSession): string {
 export function formatSessionToMarkdown(session: RecordingSession): string {
   const createdIso = new Date(session.createdAtMs || Date.now()).toISOString();
   const safeTitle = (session.title || 'Untitled Recording').replace(/\r?\n/g, ' ').trim();
-  const frontmatter = [
+  const frontmatterLines = [
     '---',
     `id: "${session.id}"`,
     `title: "${safeTitle.replace(/"/g, '\\"')}"`,
     `source: "${session.source}"`,
     `created: "${createdIso}"`,
     `duration_sec: ${Math.round(session.durationSec || 0)}`,
-    '---',
-  ].join('\n');
+  ];
+  if (session.categoryId) {
+    frontmatterLines.push(`category_id: "${session.categoryId.replace(/"/g, '')}"`);
+  }
+  if (session.categoryName) {
+    frontmatterLines.push(`category_name: "${session.categoryName.replace(/"/g, '\\"')}"`);
+  }
+  frontmatterLines.push('---');
+  const frontmatter = frontmatterLines.join('\n');
 
   const sections: string[] = [frontmatter, `# ${safeTitle}`];
   if (session.summary?.trim()) {
@@ -355,6 +498,8 @@ export function parseMarkdownFileToSession(
   let source: 'google_recorder' | 'google_meet' = 'google_recorder';
   let createdAtMs = modifiedMs || Date.now();
   let durationSec = 0;
+  let categoryId = '';
+  let categoryName = '';
 
   // Parse optional YAML frontmatter
   const fmMatch = text.match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/);
@@ -373,6 +518,8 @@ export function parseMarkdownFileToSession(
       if (key === 'id' && val) id = val;
       else if (key === 'title' && val) title = val;
       else if (key === 'source' && val === 'google_meet') source = 'google_meet';
+      else if (key === 'category_id' && val) categoryId = val;
+      else if (key === 'category_name' && val) categoryName = val;
       else if (key === 'created' && val) {
         const parsed = Date.parse(val);
         if (!Number.isNaN(parsed)) createdAtMs = parsed;
@@ -424,6 +571,8 @@ export function parseMarkdownFileToSession(
     ownerId: 'local',
     source,
     title: title || 'Local Transcript',
+    categoryId: categoryId || undefined,
+    categoryName: categoryName || undefined,
     durationSec,
     transcript,
     summary: summarySec || fallbackNotes?.summary || '',

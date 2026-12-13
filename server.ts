@@ -8,18 +8,21 @@ import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
   GoogleGenAI,
-  LiveServerMessage,
+  type LiveServerMessage,
   Modality,
   ThinkingLevel,
   Type,
 } from '@google/genai';
-import { registerSourceBridgeRoutes } from './server/sourceBridge';
+import { registerSourceBridgeRoutes } from './server/sourceBridge.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
-const IS_PROD = process.env.NODE_ENV === 'production';
+const IS_PROD =
+  process.env.NODE_ENV === 'production' ||
+  Boolean(process.env.K_SERVICE) ||
+  process.env.npm_lifecycle_event === 'start';
 
 // Standard module-scope Gemini client
 const ai = new GoogleGenAI({
@@ -2257,6 +2260,214 @@ ${corpus}`,
         msg.includes('credentials') ||
         msg.includes('resolve');
       res.status(isValidationError ? 400 : 502).json({ error: msg });
+    }
+  });
+
+  // 15. Category Briefing (Overview of recent topics, consolidated action items, and what was promised)
+  app.post('/api/categories/briefing', async (req, res) => {
+    try {
+      const { categoryId, categoryName, description, regularAttendees, sessions } = req.body as {
+        categoryId?: string;
+        categoryName?: string;
+        description?: string;
+        regularAttendees?: string[];
+        sessions?: Array<{
+          id?: string;
+          title?: string;
+          createdAtMs?: number;
+          summary?: string;
+          keyPoints?: string[];
+          actionItems?: string[];
+          topics?: string[];
+          transcript?: string;
+        }>;
+      };
+
+      const safeName = typeof categoryName === 'string' ? categoryName.trim().slice(0, 80) : '';
+      if (!safeName) {
+        res.status(400).json({ error: 'categoryName is required.' });
+        return;
+      }
+
+      const list = Array.isArray(sessions) ? sessions.slice(0, 15) : [];
+      if (list.length === 0) {
+        res.json({
+          categoryId: String(categoryId || ''),
+          overview: `No recordings have been tagged under "${safeName}" yet.`,
+          recentTopics: [],
+          actionItems: [],
+          promises: [],
+          sessionCount: 0,
+          generatedAtMs: Date.now(),
+          model: 'gemini-4-hydrogen',
+        });
+        return;
+      }
+
+      const attendeesLine =
+        Array.isArray(regularAttendees) && regularAttendees.length > 0
+          ? regularAttendees
+              .filter((a): a is string => typeof a === 'string' && a.trim().length > 0)
+              .slice(0, 25)
+              .map((a) => a.trim().slice(0, 80))
+              .join(', ')
+          : 'Not specified';
+
+      const corpus = list
+        .map((s, idx) => {
+          const dateLabel = s.createdAtMs
+            ? new Date(s.createdAtMs).toLocaleDateString('en-US', {
+                month: 'short',
+                day: 'numeric',
+                year: 'numeric',
+              })
+            : 'Recent';
+          const parts = [
+            `[Meeting ${idx + 1}] "${String(s.title || 'Untitled').slice(0, 140)}" (${dateLabel})`,
+            s.summary ? `Summary: ${String(s.summary).slice(0, 900)}` : '',
+            Array.isArray(s.topics) && s.topics.length > 0
+              ? `Topics: ${s.topics.slice(0, 8).join(', ').slice(0, 400)}`
+              : '',
+            Array.isArray(s.actionItems) && s.actionItems.length > 0
+              ? `Action Items: ${s.actionItems.slice(0, 10).join(' | ').slice(0, 1200)}`
+              : '',
+            s.transcript ? `Transcript:\n${String(s.transcript).slice(0, 4500)}` : '',
+          ].filter(Boolean);
+          return parts.join('\n');
+        })
+        .join('\n\n---\n\n');
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: `Category: ${safeName}\nCategory Purpose: ${String(description || '').slice(0, 300) || 'General recurring meetings'}\nRegular Attendees: ${attendeesLine}\n\nMeetings (most recent first):\n${corpus}`,
+        config: {
+          systemInstruction:
+            'You are an executive meeting intelligence analyst. Synthesize the meetings in this category into: (1) a concise 2-4 sentence overview of the most recent topics and trajectory, (2) a clean list of the most recent topics, (3) a deduplicated list of action items discussed with owner and meeting title when stated, and (4) an explicit list of commitments and promises made (who promised what, from which meeting, and any timeframe mentioned). Ground every detail strictly in the provided transcripts and notes; never invent names, promises, or dates.',
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              overview: {
+                type: Type.STRING,
+                description:
+                  '2-4 sentence narrative overview of the most recent topics and current status across these meetings.',
+              },
+              recentTopics: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: 'Up to 10 concise topic labels discussed recently.',
+              },
+              actionItems: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    item: { type: Type.STRING, description: 'Concrete follow-up action item.' },
+                    owner: {
+                      type: Type.STRING,
+                      description: 'Person responsible if known, otherwise empty string.',
+                    },
+                    sourceTitle: {
+                      type: Type.STRING,
+                      description: 'Title of the meeting where this action item came up.',
+                    },
+                  },
+                  required: ['item'],
+                },
+                description: 'Up to 15 deduplicated action items discussed across the meetings.',
+              },
+              promises: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    owner: {
+                      type: Type.STRING,
+                      description: 'Speaker or attendee who made the commitment (or Unassigned).',
+                    },
+                    commitment: {
+                      type: Type.STRING,
+                      description: 'Clear statement of what was promised or committed to.',
+                    },
+                    sourceTitle: {
+                      type: Type.STRING,
+                      description: 'Meeting title where this promise was made.',
+                    },
+                    timeframe: {
+                      type: Type.STRING,
+                      description: 'Deadline or timeframe if stated, otherwise empty string.',
+                    },
+                  },
+                  required: ['owner', 'commitment', 'sourceTitle'],
+                },
+                description: 'Up to 12 explicit promises or commitments made during these meetings.',
+              },
+            },
+            required: ['overview', 'recentTopics', 'actionItems', 'promises'],
+          },
+        },
+      });
+
+      const rawJson = (response.text || '{}').trim();
+      const parsed = JSON.parse(rawJson) as {
+        overview?: string;
+        recentTopics?: string[];
+        actionItems?: Array<{ item?: string; owner?: string; sourceTitle?: string }>;
+        promises?: Array<{
+          owner?: string;
+          commitment?: string;
+          sourceTitle?: string;
+          timeframe?: string;
+        }>;
+      };
+
+      res.json({
+        categoryId: String(categoryId || ''),
+        overview: String(parsed.overview || '').trim(),
+        recentTopics: Array.isArray(parsed.recentTopics)
+          ? parsed.recentTopics
+              .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+              .slice(0, 10)
+          : [],
+        actionItems: Array.isArray(parsed.actionItems)
+          ? parsed.actionItems
+              .filter((a) => a && typeof a.item === 'string' && a.item.trim().length > 0)
+              .slice(0, 15)
+              .map((a) => ({
+                item: String(a.item).trim(),
+                owner: typeof a.owner === 'string' && a.owner.trim() ? a.owner.trim() : undefined,
+                sourceTitle:
+                  typeof a.sourceTitle === 'string' && a.sourceTitle.trim()
+                    ? a.sourceTitle.trim()
+                    : undefined,
+              }))
+          : [],
+        promises: Array.isArray(parsed.promises)
+          ? parsed.promises
+              .filter((p) => p && typeof p.commitment === 'string' && p.commitment.trim().length > 0)
+              .slice(0, 12)
+              .map((p) => ({
+                owner:
+                  typeof p.owner === 'string' && p.owner.trim() ? p.owner.trim() : 'Unassigned',
+                commitment: String(p.commitment).trim(),
+                sourceTitle:
+                  typeof p.sourceTitle === 'string' && p.sourceTitle.trim()
+                    ? p.sourceTitle.trim()
+                    : safeName,
+                timeframe:
+                  typeof p.timeframe === 'string' && p.timeframe.trim()
+                    ? p.timeframe.trim()
+                    : undefined,
+              }))
+          : [],
+        sessionCount: list.length,
+        generatedAtMs: Date.now(),
+        model: 'gemini-4-hydrogen',
+      });
+    } catch (err) {
+      const formatted = formatApiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
     }
   });
 

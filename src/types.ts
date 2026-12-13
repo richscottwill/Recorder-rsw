@@ -60,11 +60,103 @@ export interface ActionExecutionResult {
   };
 }
 
+export interface MeetingCategory {
+  id: string;
+  ownerId: string;
+  name: string;
+  description: string;
+  regularAttendees: string[];
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface CategoryPromiseItem {
+  owner: string;
+  commitment: string;
+  sourceTitle: string;
+  timeframe?: string;
+}
+
+export interface CategoryActionSummaryItem {
+  item: string;
+  owner?: string;
+  sourceTitle?: string;
+}
+
+export interface CategoryBriefing {
+  categoryId: string;
+  overview: string;
+  recentTopics: string[];
+  actionItems: CategoryActionSummaryItem[];
+  promises: CategoryPromiseItem[];
+  sessionCount: number;
+  generatedAtMs: number;
+  model: string;
+}
+
+export interface SpeakerProfile {
+  id: string;
+  ownerId: string;
+  name: string;
+  role: string;
+  company: string;
+  email: string;
+  notes: string;
+  aliases: string[];
+  categoryIds: string[];
+  isSelf?: boolean;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface SpeakerPromiseRecord {
+  id: string;
+  direction: 'by_speaker' | 'to_speaker';
+  speakerName: string;
+  counterparty: string;
+  commitment: string;
+  timeframe?: string;
+  sourceSessionId: string;
+  sourceTitle: string;
+  categoryName?: string;
+  createdAtMs: number;
+}
+
+export interface DeterministicSpeakerSummary {
+  speakerName: string;
+  sessionCount: number;
+  totalTurns: number;
+  totalWords: number;
+  lastSpokeAtMs: number | null;
+  connectedCategories: Array<{ id: string; name: string; sessionCount: number; linkedInProfile: boolean }>;
+  recentTopics: Array<{ label: string; count: number }>;
+  promisesBySpeaker: SpeakerPromiseRecord[];
+  promisesToSpeaker: SpeakerPromiseRecord[];
+  actionItemsMentioningSpeaker: Array<{
+    item: string;
+    sourceSessionId: string;
+    sourceTitle: string;
+    createdAtMs: number;
+  }>;
+  recentSessions: Array<{
+    sessionId: string;
+    title: string;
+    categoryId?: string;
+    categoryName?: string;
+    createdAtMs: number;
+    turnCount: number;
+    wordCount: number;
+    keyExcerpt: string;
+  }>;
+}
+
 export interface RecordingSession {
   id: string;
   ownerId: string;
   source: TranscriptSource;
   title: string;
+  categoryId?: string;
+  categoryName?: string;
   durationSec: number;
   transcript: string;
   summary: string;

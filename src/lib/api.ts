@@ -1,12 +1,14 @@
 import type {
   ActionExecutionResult,
   AgentWorkStep,
+  CategoryBriefing,
   ContextAttachment,
   DriveRecorderItem,
   ExtractedNotes,
   MeetTranscriptItem,
   MemorySearchResult,
   MemorySessionContext,
+  RecordingSession,
   ScreenSpeakerDetection,
   SmartRoutingDecision,
   SmartRoutingRule,
@@ -514,6 +516,26 @@ export async function fetchCalendarIcsViaProxy(
     body: JSON.stringify({ url }),
   });
   return parseJsonResponse<{ icsText: string; fetchedAtMs: number }>(resp);
+}
+
+export async function generateCategoryBriefingApi(params: {
+  categoryId: string;
+  categoryName: string;
+  description: string;
+  regularAttendees: string[];
+  sessions: Array<
+    Pick<
+      RecordingSession,
+      'id' | 'title' | 'createdAtMs' | 'summary' | 'keyPoints' | 'actionItems' | 'topics' | 'transcript'
+    >
+  >;
+}): Promise<CategoryBriefing> {
+  const resp = await fetch('/api/categories/briefing', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  return parseJsonResponse<CategoryBriefing>(resp);
 }
 
 

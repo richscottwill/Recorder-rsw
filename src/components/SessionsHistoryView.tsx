@@ -21,12 +21,14 @@ import {
   Send,
   Settings,
   Square,
+  Tag,
   Trash2,
   Video,
   X,
 } from 'lucide-react';
 import type {
   DriveRecorderItem,
+  MeetingCategory,
   MeetTranscriptItem,
   MemorySearchResult,
   RecordingSession,
@@ -73,6 +75,16 @@ interface SessionsHistoryViewProps {
   onTogglePinMemory: (id: string) => void;
   onPinMultipleMemory: (ids: string[]) => void;
   onAskMemory: (query: string) => Promise<MemorySearchResult>;
+  // Categories & speaker edits
+  categories?: MeetingCategory[];
+  availableSpeakers?: string[];
+  onChangeRecordingCategory?: (recordingId: string, categoryId: string) => Promise<void>;
+  onRenameSpeakerInRecording?: (recordingId: string, oldName: string, newName: string) => void;
+  onChangeBlockSpeakerInRecording?: (
+    recordingId: string,
+    blockIndex: number,
+    nextSpeaker: string | null
+  ) => void;
 }
 
 export const SessionsHistoryView: React.FC<SessionsHistoryViewProps> = ({
@@ -106,6 +118,11 @@ export const SessionsHistoryView: React.FC<SessionsHistoryViewProps> = ({
   onTogglePinMemory,
   onPinMultipleMemory,
   onAskMemory,
+  categories = [],
+  availableSpeakers = [],
+  onChangeRecordingCategory,
+  onRenameSpeakerInRecording,
+  onChangeBlockSpeakerInRecording,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState<'all' | 'google_recorder' | 'google_meet'>('all');
@@ -1146,6 +1163,14 @@ export const SessionsHistoryView: React.FC<SessionsHistoryViewProps> = ({
                               <span>{formatShortDuration(rec.durationSec)}</span>
                             </>
                           )}
+                          {rec.categoryName && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-[#0B57D0] dark:text-[#A8C7FA]">
+                                {rec.categoryName}
+                              </span>
+                            </>
+                          )}
                           {rec.status === 'archived' && (
                             <>
                               <span aria-hidden="true">·</span>
@@ -1231,6 +1256,35 @@ export const SessionsHistoryView: React.FC<SessionsHistoryViewProps> = ({
                       <>
                         <span aria-hidden="true">·</span>
                         <span>{activeRecording.triggeredActionName}</span>
+                      </>
+                    )}
+                    {onChangeRecordingCategory && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <label className="inline-flex items-center gap-1">
+                          <Tag className="h-3 w-3 text-[#0B57D0] dark:text-[#A8C7FA]" />
+                          <select
+                            aria-label="Session category"
+                            value={activeRecording.categoryId || ''}
+                            onChange={(e) =>
+                              void onChangeRecordingCategory(activeRecording.id, e.target.value)
+                            }
+                            className="bg-transparent font-medium text-[#1F1F1F] dark:text-[#E3E3E3] focus:outline-none cursor-pointer"
+                          >
+                            <option value="" className="bg-white dark:bg-[#1E1F20]">
+                              Uncategorized
+                            </option>
+                            {categories.map((cat) => (
+                              <option
+                                key={cat.id}
+                                value={cat.id}
+                                className="bg-white dark:bg-[#1E1F20]"
+                              >
+                                {cat.name}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
                       </>
                     )}
                   </div>
@@ -1489,6 +1543,27 @@ export const SessionsHistoryView: React.FC<SessionsHistoryViewProps> = ({
                 <TranscriptView
                   transcript={activeRecording.transcript}
                   emptyText="Empty transcript."
+                  editable={
+                    activeRecording.status !== 'archived' &&
+                    Boolean(onRenameSpeakerInRecording || onChangeBlockSpeakerInRecording)
+                  }
+                  availableSpeakers={availableSpeakers}
+                  onRenameSpeaker={
+                    onRenameSpeakerInRecording
+                      ? (oldName, newName) =>
+                          onRenameSpeakerInRecording(activeRecording.id, oldName, newName)
+                      : undefined
+                  }
+                  onChangeBlockSpeaker={
+                    onChangeBlockSpeakerInRecording
+                      ? (blockIdx, nextSpeaker) =>
+                          onChangeBlockSpeakerInRecording(
+                            activeRecording.id,
+                            blockIdx,
+                            nextSpeaker
+                          )
+                      : undefined
+                  }
                 />
               )}
             </div>

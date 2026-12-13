@@ -1,6 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { Calendar, FolderClock, LogOut, Mic, Moon, Settings, Sun, WifiOff, X, Zap } from 'lucide-react';
+import {
+  Calendar,
+  FolderClock,
+  FolderKanban,
+  LogOut,
+  Mic,
+  Moon,
+  Settings,
+  Sun,
+  Users,
+  WifiOff,
+  X,
+  Zap,
+} from 'lucide-react';
 import {
   auth,
   getWorkspaceAccessToken,
@@ -11,11 +24,15 @@ import {
   archiveRecordingSession,
   clearRecordingTranscript,
   createContextFile,
+  createMeetingCategory,
   createRecordingSession,
+  createSpeakerProfile,
   createTriggeredAction,
   deleteContextFile,
+  deleteMeetingCategory,
   deleteRecordingSession,
   deleteRecordingSessionsBatch,
+  deleteSpeakerProfile,
   deleteTriggeredAction,
   ensureUserProfile,
   incrementActionRunCount,
@@ -23,12 +40,18 @@ import {
   savePinnedMemoryIds,
   saveRoutingPreferences,
   setDefaultTriggeredAction,
+  subscribeCategories,
   subscribeContextFiles,
   subscribeRecordings,
   subscribeRoutingRules,
+  subscribeSpeakers,
   subscribeTriggeredActions,
   syncRoutingRulesToCloud,
+  updateMeetingCategory,
   updateRecordingActionDispatch,
+  updateRecordingCategory,
+  updateRecordingTranscript,
+  updateSpeakerProfile,
   updateTriggeredAction,
 } from './lib/firestoreService';
 import { STARTER_TRIGGERED_ACTIONS } from './lib/starterActions';
@@ -48,6 +71,7 @@ import {
   extractContextFileText,
   fetchCalendarIcsViaProxy,
   fetchSourceStatus,
+  generateCategoryBriefingApi,
   generateSourceToken,
   importDriveRecorderFile,
   importGoogleMeetTranscript,
@@ -83,11 +107,14 @@ import {
   disconnectLocalVaultFolder,
   extractNotesLocally,
   getInitialLocalVaultInfo,
+  loadCategoryBriefingCache,
   loadDefaultDriveFolder,
   loadDismissedAutoLoadIds,
   loadLocalActions,
+  loadLocalCategories,
   loadLocalContextFiles,
   loadLocalRecordings,
+  loadLocalSpeakers,
   loadOfflineOnlyMode,
   openLocalVaultFolderInOs,
   parseMarkdownFileToSession,
@@ -97,16 +124,29 @@ import {
   readNewInboxFilesFromLocalVault,
   reconnectLocalVaultPermission,
   runActionLocally,
+  saveCategoryBriefingCache,
   saveDefaultDriveFolder,
   saveLocalActions,
+  saveLocalCategories,
   saveLocalContextFiles,
   saveLocalRecordings,
+  saveLocalSpeakers,
   saveOfflineOnlyMode,
   syncAllSessionsToLocalVault,
   writeSessionToLocalVault,
   type DefaultDriveFolder,
   type LocalVaultInfo,
 } from './lib/offlineVault';
+import {
+  autoIdentifyTranscriptSpeakers,
+  buildLocalCategoryBriefing,
+  inferCategoryForSession,
+  labelUnlabeledBlocks,
+  renameSpeakerInTranscript,
+  resolveDeterministicSpeakerName,
+  sanitizeSpeakerName,
+  setBlockSpeakerInTranscript,
+} from './lib/speakerUtils';
 import { useAudioDevices } from './hooks/useAudioDevices';
 import { useDesktopBridge } from './hooks/useDesktopBridge';
 import {
@@ -130,11 +170,13 @@ import type {
   ActionExecutionResult,
   ActionOutputFormat,
   AgentWorkStep,
+  CategoryBriefing,
   ContextAttachment,
   DesktopCaptureSource,
   DriveRecorderItem,
   ExtractedNotes,
   MeetingAppKind,
+  MeetingCategory,
   MeetTranscriptItem,
   MemorySearchResult,
   MemorySessionContext,
@@ -143,6 +185,7 @@ import type {
   RoutingDeliveryMode,
   SmartRoutingDecision,
   SmartRoutingRule,
+  SpeakerProfile,
   TranscriptSource,
   TriggeredAction,
   TriggerMode,
@@ -160,11 +203,13 @@ import {
 import { TriggeredActionsView } from './components/TriggeredActionsView';
 import { SessionsHistoryView } from './components/SessionsHistoryView';
 import { SettingsView } from './components/SettingsView';
+import { CategoriesView } from './components/CategoriesView';
+import { SpeakersView } from './components/SpeakersView';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { GoogleSignInButton } from './components/GoogleSignInButton';
 import { SendEmailModal } from './components/SendEmailModal';
 
-type AppView = 'widget' | 'sessions' | 'actions' | 'settings';
+type AppView = 'widget' | 'categories' | 'speakers' | 'sessions' | 'actions' | 'settings';
 
 interface EmailDraftContext {
   title: string;
@@ -292,6 +337,22 @@ function RecorderFlowApp() {
   const [localRecordings, setLocalRecordings] = useState<RecordingSession[]>(() =>
     loadLocalRecordings()
   );
+  const [firestoreCategories, setFirestoreCategories] = useState<MeetingCategory[]>([]);
+  const [localCategories, setLocalCategories] = useState<MeetingCategory[]>(() =>
+    loadLocalCategories()
+  );
+  const [firestoreSpeakers, setFirestoreSpeakers] = useState<SpeakerProfile[]>([]);
+  const [localSpeakers, setLocalSpeakers] = useState<SpeakerProfile[]>(() => loadLocalSpeakers());
+  const [categoryBriefings, setCategoryBriefings] = useState<Record<string, CategoryBriefing>>(
+    () => loadCategoryBriefingCache()
+  );
+  const [loadingBriefingCategoryId, setLoadingBriefingCategoryId] = useState<string | null>(null);
+  const [briefingError, setBriefingError] = useState<string | null>(null);
+  const [activeCategoryId, setActiveCategoryId] = useState<string>('');
+  const activeCategoryIdRef = useRef<string>('');
+  const [manualSpeakers, setManualSpeakers] = useState<string[]>([]);
+  const [focusedCategoryId, setFocusedCategoryId] = useState<string | null>(null);
+  const [focusedSpeakerName, setFocusedSpeakerName] = useState<string | null>(null);
   const [selectedActionId, setSelectedActionId] = useState<string>(STARTER_TRIGGERED_ACTIONS[0].id);
 
   useEffect(() => {
@@ -301,6 +362,22 @@ function RecorderFlowApp() {
   useEffect(() => {
     saveLocalRecordings(localRecordings);
   }, [localRecordings]);
+
+  useEffect(() => {
+    saveLocalCategories(localCategories);
+  }, [localCategories]);
+
+  useEffect(() => {
+    saveLocalSpeakers(localSpeakers);
+  }, [localSpeakers]);
+
+  useEffect(() => {
+    saveCategoryBriefingCache(categoryBriefings);
+  }, [categoryBriefings]);
+
+  useEffect(() => {
+    activeCategoryIdRef.current = activeCategoryId;
+  }, [activeCategoryId]);
 
   // Active recording / studio session state
   const [stage, setStage] = useState<PipelineStage>('idle');
@@ -566,6 +643,44 @@ function RecorderFlowApp() {
     offlineOnly,
   ]);
 
+  const categories = useMemo<MeetingCategory[]>(() => {
+    if (useCloud && firestoreCategories.length > 0) return firestoreCategories;
+    return localCategories;
+  }, [firestoreCategories, localCategories, useCloud]);
+
+  const categoriesRef = useRef<MeetingCategory[]>(categories);
+  useEffect(() => {
+    categoriesRef.current = categories;
+  }, [categories]);
+
+  const speakerProfiles = useMemo<SpeakerProfile[]>(() => {
+    if (useCloud && firestoreSpeakers.length > 0) return firestoreSpeakers;
+    return localSpeakers;
+  }, [firestoreSpeakers, localSpeakers, useCloud]);
+
+  const speakerProfilesRef = useRef<SpeakerProfile[]>(speakerProfiles);
+  useEffect(() => {
+    speakerProfilesRef.current = speakerProfiles;
+  }, [speakerProfiles]);
+
+  const allKnownSpeakerNames = useMemo<string[]>(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    const push = (name: string) => {
+      const clean = sanitizeSpeakerName(name);
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      list.push(clean);
+    };
+    for (const sp of speakerProfiles) push(sp.name);
+    for (const cat of categories) {
+      for (const a of cat.regularAttendees) push(a);
+    }
+    return list;
+  }, [categories, speakerProfiles]);
+
   const attachments = useMemo<ContextAttachment[]>(() => {
     if (!useCloud) return localAttachments;
     const cloudMerged = firestoreContextFiles.map((file) => {
@@ -679,15 +794,41 @@ function RecorderFlowApp() {
   }, []);
 
   const handleSelectActiveSpeaker = useCallback((speaker: string | null) => {
-    activeSpeakerRef.current = speaker;
-    setActiveSpeaker(speaker);
+    const resolved = speaker
+      ? resolveDeterministicSpeakerName(
+          speaker,
+          speakerProfilesRef.current,
+          activeCategoryIdRef.current || undefined
+        )
+      : null;
+    activeSpeakerRef.current = resolved;
+    setActiveSpeaker(resolved);
+  }, []);
+
+  const handleAddManualSpeaker = useCallback((speakerName: string) => {
+    const clean = resolveDeterministicSpeakerName(
+      speakerName,
+      speakerProfilesRef.current,
+      activeCategoryIdRef.current || undefined
+    );
+    if (!clean) return;
+    setManualSpeakers((prev) =>
+      prev.some((s) => s.toLowerCase() === clean.toLowerCase()) ? prev : [...prev, clean]
+    );
   }, []);
 
   const appendTranscriptChunk = useCallback((rawText: string) => {
     const chunk = rawText.trim();
     if (!chunk) return;
     const prev = transcriptRef.current.trim();
-    const speaker = screenSpeakerIdEnabledRef.current ? activeSpeakerRef.current : null;
+    const rawSpeaker = activeSpeakerRef.current;
+    const speaker = rawSpeaker
+      ? resolveDeterministicSpeakerName(
+          rawSpeaker,
+          speakerProfilesRef.current,
+          activeCategoryIdRef.current || undefined
+        )
+      : null;
 
     let combined: string;
     if (speaker) {
@@ -883,6 +1024,8 @@ function RecorderFlowApp() {
       setFirestoreActions((prev) => (prev.length === 0 ? prev : []));
       setFirestoreRecordings((prev) => (prev.length === 0 ? prev : []));
       setFirestoreContextFiles((prev) => (prev.length === 0 ? prev : []));
+      setFirestoreCategories((prev) => (prev.length === 0 ? prev : []));
+      setFirestoreSpeakers((prev) => (prev.length === 0 ? prev : []));
       cloudRoutingRuleIdsRef.current = new Set();
       localBinaryOverlayRef.current = {};
       return;
@@ -922,11 +1065,25 @@ function RecorderFlowApp() {
       (err) => setErrorMessage(err.message)
     );
 
+    const unsubCategories = subscribeCategories(
+      uid,
+      (cats) => setFirestoreCategories(cats),
+      (err) => setErrorMessage(err.message)
+    );
+
+    const unsubSpeakers = subscribeSpeakers(
+      uid,
+      (spks) => setFirestoreSpeakers(spks),
+      (err) => setErrorMessage(err.message)
+    );
+
     return () => {
       unsubActions();
       unsubRecordings();
       unsubRoutingRules();
       unsubContextFiles();
+      unsubCategories();
+      unsubSpeakers();
     };
   }, [authReady, uid, offlineOnly]);
 
@@ -1609,6 +1766,9 @@ function RecorderFlowApp() {
 
         const now = Date.now();
         const canUseCloud = Boolean(user && !offlineOnlyRef.current);
+        const currentCatId = activeCategoryIdRef.current || '';
+        const currentCatName =
+          categoriesRef.current.find((c) => c.id === currentCatId)?.name || '';
         let savedRecordForDisk: RecordingSession;
 
         if (canUseCloud && user) {
@@ -1624,6 +1784,8 @@ function RecorderFlowApp() {
             resolvedId = await createRecordingSession(user.uid, {
               source: payload.source,
               title: payload.titleText || 'Untitled Recording',
+              categoryId: currentCatId || undefined,
+              categoryName: currentCatName || undefined,
               durationSec: payload.duration,
               transcript: payload.transcriptText,
               summary: payload.extracted?.summary || '',
@@ -1649,6 +1811,8 @@ function RecorderFlowApp() {
             ownerId: user.uid,
             source: payload.source,
             title: payload.titleText || 'Untitled Recording',
+            categoryId: currentCatId || undefined,
+            categoryName: currentCatName || undefined,
             durationSec: payload.duration,
             transcript: payload.transcriptText,
             summary: payload.extracted?.summary || '',
@@ -1670,6 +1834,8 @@ function RecorderFlowApp() {
             ownerId: 'local',
             source: payload.source,
             title: payload.titleText || 'Untitled Recording',
+            categoryId: currentCatId || undefined,
+            categoryName: currentCatName || undefined,
             durationSec: payload.duration,
             transcript: payload.transcriptText,
             summary: payload.extracted?.summary || '',
@@ -1772,14 +1938,22 @@ function RecorderFlowApp() {
       source: TranscriptSource = 'google_recorder',
       presetTitle?: string
     ) => {
-      const cleaned = finalTranscript.trim();
-      if (!cleaned) {
+      const rawCleaned = finalTranscript.trim();
+      if (!rawCleaned) {
         setStage('error');
         setErrorMessage(
           'No speech was detected in that recording. Please check your selected microphone or try uploading an audio file.'
         );
         return;
       }
+
+      // Deterministic speaker alias resolution before notes & saving (zero LLM)
+      const autoIdResult = autoIdentifyTranscriptSpeakers(
+        rawCleaned,
+        speakerProfilesRef.current,
+        activeCategoryIdRef.current || undefined
+      );
+      const cleaned = autoIdResult.transcript;
 
       setActiveSource(source);
       setTranscript(cleaned);
@@ -1869,6 +2043,28 @@ function RecorderFlowApp() {
       }
       const targetAction = routedAction || armedAction;
 
+      // Deterministic automatic category tagging if user did not manually pick one yet
+      if (!activeCategoryIdRef.current && categoriesRef.current.length > 0) {
+        const inferred = inferCategoryForSession(
+          {
+            title: resolvedTitle || extracted.suggestedTitle,
+            transcript: cleaned,
+            topics: extracted.topics,
+            speakerNames: detectedParticipantsRef.current,
+          },
+          categoriesRef.current,
+          speakerProfilesRef.current
+        );
+        if (inferred) {
+          activeCategoryIdRef.current = inferred.categoryId;
+          setActiveCategoryId(inferred.categoryId);
+        }
+      }
+
+      const resolvedCatId = activeCategoryIdRef.current || '';
+      const resolvedCatName =
+        categoriesRef.current.find((c) => c.id === resolvedCatId)?.name || '';
+
       let actionOutcome: ActionExecutionResult | null = null;
       if (!targetAction) {
         setStage('completed');
@@ -1888,6 +2084,8 @@ function RecorderFlowApp() {
           const savedId = await createRecordingSession(user.uid, {
             source,
             title: resolvedTitle || extracted.suggestedTitle,
+            categoryId: resolvedCatId || undefined,
+            categoryName: resolvedCatName || undefined,
             durationSec: finalDuration,
             transcript: cleaned,
             summary: extracted.summary,
@@ -1907,6 +2105,8 @@ function RecorderFlowApp() {
             ownerId: user.uid,
             source,
             title: resolvedTitle || extracted.suggestedTitle,
+            categoryId: resolvedCatId || undefined,
+            categoryName: resolvedCatName || undefined,
             durationSec: finalDuration,
             transcript: cleaned,
             summary: extracted.summary,
@@ -1928,6 +2128,8 @@ function RecorderFlowApp() {
             ownerId: 'local',
             source,
             title: resolvedTitle || extracted.suggestedTitle,
+            categoryId: resolvedCatId || undefined,
+            categoryName: resolvedCatName || undefined,
             durationSec: finalDuration,
             transcript: cleaned,
             summary: extracted.summary,
@@ -2487,7 +2689,11 @@ function RecorderFlowApp() {
                   existingMap.set(name.toLowerCase(), name);
                 }
                 for (const name of result.visibleParticipants) {
-                  const clean = name.trim();
+                  const clean = resolveDeterministicSpeakerName(
+                    name,
+                    speakerProfilesRef.current,
+                    activeCategoryIdRef.current || undefined
+                  );
                   if (clean && !existingMap.has(clean.toLowerCase())) {
                     existingMap.set(clean.toLowerCase(), clean);
                   }
@@ -2498,7 +2704,11 @@ function RecorderFlowApp() {
               }
 
               if (result.activeSpeaker && result.confidence >= 0.35) {
-                const speakerLabel = result.activeSpeaker.trim();
+                const speakerLabel = resolveDeterministicSpeakerName(
+                  result.activeSpeaker,
+                  speakerProfilesRef.current,
+                  activeCategoryIdRef.current || undefined
+                );
                 if (speakerLabel) {
                   activeSpeakerRef.current = speakerLabel;
                   setActiveSpeaker(speakerLabel);
@@ -3064,7 +3274,11 @@ function RecorderFlowApp() {
     setActiveSource(rec.source);
     setSessionTitle(rec.title);
     setTranscript(rec.transcript);
+    transcriptRef.current = rec.transcript;
     setInterimTranscript('');
+    interimRef.current = '';
+    setActiveCategoryId(rec.categoryId || '');
+    activeCategoryIdRef.current = rec.categoryId || '';
     setDurationSec(rec.durationSec);
     setBookmarks(rec.bookmarks);
     setNotes({
@@ -3880,6 +4094,618 @@ function RecorderFlowApp() {
     }
   };
 
+  // ============================================================================
+  // LIVE SPEAKER IDENTIFICATION, CATEGORIES, & DETERMINISTIC SPEAKER PROFILES
+  // ============================================================================
+
+  const persistRecordingTranscriptEdit = useCallback(
+    async (recordingId: string, nextTranscript: string) => {
+      const now = Date.now();
+      if (useCloud && firestoreRecordings.some((r) => r.id === recordingId)) {
+        await updateRecordingTranscript(recordingId, nextTranscript).catch((err) => {
+          setErrorMessage(err instanceof Error ? err.message : 'Failed to save speaker edit.');
+        });
+      }
+      setLocalRecordings((prev) =>
+        prev.map((r) =>
+          r.id === recordingId ? { ...r, transcript: nextTranscript, updatedAtMs: now } : r
+        )
+      );
+      setLocalVaultRecordings((prev) =>
+        prev.map((r) =>
+          r.id === recordingId ? { ...r, transcript: nextTranscript, updatedAtMs: now } : r
+        )
+      );
+      setDriveAutoLoadedRecordings((prev) =>
+        prev.map((r) =>
+          r.id === recordingId ? { ...r, transcript: nextTranscript, updatedAtMs: now } : r
+        )
+      );
+      const targetRec = recordings.find((r) => r.id === recordingId);
+      if (targetRec && localVaultRef.current.connected && !localVaultRef.current.needsPermission) {
+        void writeSessionToLocalVault({
+          ...targetRec,
+          transcript: nextTranscript,
+          updatedAtMs: now,
+        }).catch(() => undefined);
+      }
+    },
+    [firestoreRecordings, recordings, useCloud]
+  );
+
+  const handleRenameSpeakerInActiveStudio = useCallback(
+    (oldName: string, newName: string) => {
+      const cleanNew = sanitizeSpeakerName(newName);
+      if (!cleanNew) return;
+      const nextTranscript = renameSpeakerInTranscript(transcriptRef.current, oldName, cleanNew);
+      transcriptRef.current = nextTranscript;
+      setTranscript(nextTranscript);
+
+      if (activeSpeakerRef.current?.toLowerCase() === oldName.trim().toLowerCase()) {
+        activeSpeakerRef.current = cleanNew;
+        setActiveSpeaker(cleanNew);
+      }
+      if (lastAttributedSpeakerRef.current?.toLowerCase() === oldName.trim().toLowerCase()) {
+        lastAttributedSpeakerRef.current = cleanNew;
+      }
+
+      const replaceInList = (list: string[]) => {
+        const mapped = list.map((item) =>
+          item.toLowerCase() === oldName.trim().toLowerCase() ? cleanNew : item
+        );
+        const seen = new Set<string>();
+        return mapped.filter((item) => {
+          const k = item.toLowerCase();
+          if (seen.has(k)) return false;
+          seen.add(k);
+          return true;
+        });
+      };
+
+      detectedParticipantsRef.current = replaceInList(detectedParticipantsRef.current);
+      setDetectedParticipants(detectedParticipantsRef.current);
+      setManualSpeakers((prev) => replaceInList(prev));
+
+      if (activeSavedRecordingId) {
+        void persistRecordingTranscriptEdit(activeSavedRecordingId, nextTranscript);
+      }
+    },
+    [activeSavedRecordingId, persistRecordingTranscriptEdit]
+  );
+
+  const handleChangeBlockSpeakerInActiveStudio = useCallback(
+    (blockIndex: number, nextSpeaker: string | null) => {
+      const nextTranscript = setBlockSpeakerInTranscript(
+        transcriptRef.current,
+        blockIndex,
+        nextSpeaker
+      );
+      transcriptRef.current = nextTranscript;
+      setTranscript(nextTranscript);
+      if (activeSavedRecordingId) {
+        void persistRecordingTranscriptEdit(activeSavedRecordingId, nextTranscript);
+      }
+    },
+    [activeSavedRecordingId, persistRecordingTranscriptEdit]
+  );
+
+  const handleLabelUnlabeledInActiveStudio = useCallback(
+    (speakerName: string) => {
+      const nextTranscript = labelUnlabeledBlocks(transcriptRef.current, speakerName);
+      transcriptRef.current = nextTranscript;
+      setTranscript(nextTranscript);
+      if (activeSavedRecordingId) {
+        void persistRecordingTranscriptEdit(activeSavedRecordingId, nextTranscript);
+      }
+    },
+    [activeSavedRecordingId, persistRecordingTranscriptEdit]
+  );
+
+  const handleRenameSpeakerInRecording = useCallback(
+    (recordingId: string, oldName: string, newName: string) => {
+      if (recordingId === activeSavedRecordingId) {
+        handleRenameSpeakerInActiveStudio(oldName, newName);
+        return;
+      }
+      const target = recordings.find((r) => r.id === recordingId);
+      if (!target) return;
+      const nextTranscript = renameSpeakerInTranscript(target.transcript, oldName, newName);
+      if (nextTranscript === target.transcript) return;
+      void persistRecordingTranscriptEdit(recordingId, nextTranscript);
+    },
+    [
+      activeSavedRecordingId,
+      handleRenameSpeakerInActiveStudio,
+      persistRecordingTranscriptEdit,
+      recordings,
+    ]
+  );
+
+  const handleChangeBlockSpeakerInRecording = useCallback(
+    (recordingId: string, blockIndex: number, nextSpeaker: string | null) => {
+      if (recordingId === activeSavedRecordingId) {
+        handleChangeBlockSpeakerInActiveStudio(blockIndex, nextSpeaker);
+        return;
+      }
+      const target = recordings.find((r) => r.id === recordingId);
+      if (!target) return;
+      const nextTranscript = setBlockSpeakerInTranscript(target.transcript, blockIndex, nextSpeaker);
+      if (nextTranscript === target.transcript) return;
+      void persistRecordingTranscriptEdit(recordingId, nextTranscript);
+    },
+    [
+      activeSavedRecordingId,
+      handleChangeBlockSpeakerInActiveStudio,
+      persistRecordingTranscriptEdit,
+      recordings,
+    ]
+  );
+
+  const handleCreateCategory = useCallback(
+    async (input: {
+      name: string;
+      description: string;
+      regularAttendees: string[];
+    }): Promise<string | null> => {
+      const cleanName = input.name.trim().slice(0, 80);
+      if (!cleanName) return null;
+      const now = Date.now();
+      if (useCloud && user) {
+        try {
+          const newId = await createMeetingCategory(user.uid, {
+            name: cleanName,
+            description: input.description.trim(),
+            regularAttendees: input.regularAttendees,
+          });
+          return newId;
+        } catch (err) {
+          setErrorMessage(err instanceof Error ? err.message : 'Failed to create category.');
+          return null;
+        }
+      }
+      const id = `cat_${now}_${Math.random().toString(36).slice(2, 6)}`;
+      const nextCat: MeetingCategory = {
+        id,
+        ownerId: 'local',
+        name: cleanName,
+        description: input.description.trim().slice(0, 300),
+        regularAttendees: input.regularAttendees,
+        createdAtMs: now,
+        updatedAtMs: now,
+      };
+      setLocalCategories((prev) => [...prev, nextCat]);
+      return id;
+    },
+    [useCloud, user]
+  );
+
+  const handleUpdateCategory = useCallback(
+    async (
+      id: string,
+      input: { name: string; description: string; regularAttendees: string[] }
+    ) => {
+      const cleanName = input.name.trim().slice(0, 80) || 'Category';
+      const now = Date.now();
+      let resolvedId = id;
+
+      if (useCloud && user) {
+        const existsInCloud = firestoreCategories.some((c) => c.id === id);
+        if (existsInCloud) {
+          await updateMeetingCategory(id, {
+            name: cleanName,
+            description: input.description.trim(),
+            regularAttendees: input.regularAttendees,
+          });
+        } else {
+          // Promote starter/local category into Firestore
+          resolvedId = await createMeetingCategory(user.uid, {
+            name: cleanName,
+            description: input.description.trim(),
+            regularAttendees: input.regularAttendees,
+          });
+        }
+      } else {
+        setLocalCategories((prev) =>
+          prev.map((cat) =>
+            cat.id === id
+              ? {
+                  ...cat,
+                  name: cleanName,
+                  description: input.description.trim().slice(0, 300),
+                  regularAttendees: input.regularAttendees,
+                  updatedAtMs: now,
+                }
+              : cat
+          )
+        );
+      }
+
+      // Bidirectional sync: keep SpeakerProfile.categoryIds aligned with regularAttendees
+      const attendeeLowerSet = new Set(input.regularAttendees.map((a) => a.trim().toLowerCase()));
+      for (const sp of speakerProfilesRef.current) {
+        const shouldLink = attendeeLowerSet.has(sp.name.trim().toLowerCase());
+        const isLinked = sp.categoryIds.includes(resolvedId);
+        if (shouldLink !== isLinked) {
+          const nextCatIds = shouldLink
+            ? Array.from(new Set([...sp.categoryIds, resolvedId]))
+            : sp.categoryIds.filter((cid) => cid !== resolvedId);
+          if (useCloud && user && firestoreSpeakers.some((fs) => fs.id === sp.id)) {
+            void updateSpeakerProfile(sp.id, { ...sp, categoryIds: nextCatIds }).catch(
+              () => undefined
+            );
+          } else {
+            setLocalSpeakers((prev) =>
+              prev.map((item) =>
+                item.id === sp.id ? { ...item, categoryIds: nextCatIds, updatedAtMs: now } : item
+              )
+            );
+          }
+        }
+      }
+
+      // Keep local recording categoryName snapshots synced
+      setLocalRecordings((prev) =>
+        prev.map((r) => (r.categoryId === id ? { ...r, categoryId: resolvedId, categoryName: cleanName } : r))
+      );
+    },
+    [firestoreCategories, firestoreSpeakers, useCloud, user]
+  );
+
+  const handleDeleteCategory = useCallback(
+    async (id: string) => {
+      if (useCloud && firestoreCategories.some((c) => c.id === id)) {
+        await deleteMeetingCategory(id);
+      }
+      setLocalCategories((prev) => prev.filter((c) => c.id !== id));
+      if (activeCategoryIdRef.current === id) {
+        activeCategoryIdRef.current = '';
+        setActiveCategoryId('');
+      }
+      setLocalRecordings((prev) =>
+        prev.map((r) =>
+          r.categoryId === id ? { ...r, categoryId: undefined, categoryName: undefined } : r
+        )
+      );
+    },
+    [firestoreCategories, useCloud]
+  );
+
+  const handleTagRecordingCategory = useCallback(
+    async (recordingId: string, categoryId: string) => {
+      const cat = categoriesRef.current.find((c) => c.id === categoryId) || null;
+      const resolvedCatId = cat ? cat.id : '';
+      const resolvedCatName = cat ? cat.name : '';
+      const now = Date.now();
+
+      if (recordingId === activeSavedRecordingId) {
+        activeCategoryIdRef.current = resolvedCatId;
+        setActiveCategoryId(resolvedCatId);
+      }
+
+      if (useCloud && firestoreRecordings.some((r) => r.id === recordingId)) {
+        await updateRecordingCategory(recordingId, resolvedCatId, resolvedCatName).catch((err) => {
+          setErrorMessage(err instanceof Error ? err.message : 'Failed to update category.');
+        });
+      }
+
+      const applyTag = (list: RecordingSession[]) =>
+        list.map((r) =>
+          r.id === recordingId
+            ? {
+                ...r,
+                categoryId: resolvedCatId || undefined,
+                categoryName: resolvedCatName || undefined,
+                updatedAtMs: now,
+              }
+            : r
+        );
+
+      setLocalRecordings(applyTag);
+      setLocalVaultRecordings(applyTag);
+      setDriveAutoLoadedRecordings(applyTag);
+
+      const targetRec = recordings.find((r) => r.id === recordingId);
+      if (targetRec && localVaultRef.current.connected && !localVaultRef.current.needsPermission) {
+        void writeSessionToLocalVault({
+          ...targetRec,
+          categoryId: resolvedCatId || undefined,
+          categoryName: resolvedCatName || undefined,
+          updatedAtMs: now,
+        }).catch(() => undefined);
+      }
+    },
+    [activeSavedRecordingId, firestoreRecordings, recordings, useCloud]
+  );
+
+  const handleSelectStudioCategory = useCallback(
+    (categoryId: string) => {
+      activeCategoryIdRef.current = categoryId;
+      setActiveCategoryId(categoryId);
+      if (activeSavedRecordingId) {
+        void handleTagRecordingCategory(activeSavedRecordingId, categoryId);
+      }
+    },
+    [activeSavedRecordingId, handleTagRecordingCategory]
+  );
+
+  const handleGenerateCategoryBriefing = useCallback(
+    async (category: MeetingCategory) => {
+      const catSessions = recordings
+        .filter((r) => r.categoryId === category.id)
+        .sort((a, b) => b.createdAtMs - a.createdAtMs);
+
+      setLoadingBriefingCategoryId(category.id);
+      setBriefingError(null);
+      try {
+        const isOffline =
+          offlineOnlyRef.current || (typeof navigator !== 'undefined' && !navigator.onLine);
+        if (isOffline || catSessions.length === 0) {
+          const localBrief = buildLocalCategoryBriefing(category, catSessions);
+          setCategoryBriefings((prev) => ({ ...prev, [category.id]: localBrief }));
+          return;
+        }
+        const briefing = await generateCategoryBriefingApi({
+          categoryId: category.id,
+          categoryName: category.name,
+          description: category.description,
+          regularAttendees: category.regularAttendees,
+          sessions: catSessions.slice(0, 12).map((s) => ({
+            id: s.id,
+            title: s.title,
+            createdAtMs: s.createdAtMs,
+            summary: s.summary,
+            keyPoints: s.keyPoints,
+            actionItems: s.actionItems,
+            topics: s.topics,
+            transcript: s.transcript.slice(0, 4500),
+          })),
+        });
+        setCategoryBriefings((prev) => ({ ...prev, [category.id]: briefing }));
+      } catch (err) {
+        setBriefingError(
+          err instanceof Error ? err.message : 'Unable to generate category briefing.'
+        );
+      } finally {
+        setLoadingBriefingCategoryId(null);
+      }
+    },
+    [recordings]
+  );
+
+  const handleStartRecordingInCategory = useCallback(
+    (categoryId: string) => {
+      if (stage === 'completed' || stage === 'awaiting_confirm' || stage === 'error') {
+        resetStudioSession();
+      }
+      activeCategoryIdRef.current = categoryId;
+      setActiveCategoryId(categoryId);
+      setActiveView('widget');
+      setStudioTab('transcript');
+    },
+    [resetStudioSession, stage]
+  );
+
+  const syncSpeakerCategoriesBidirectional = useCallback(
+    async (speakerName: string, linkedCategoryIds: string[]) => {
+      const cleanName = sanitizeSpeakerName(speakerName);
+      if (!cleanName) return;
+      const now = Date.now();
+      const linkedSet = new Set(linkedCategoryIds);
+
+      for (const cat of categoriesRef.current) {
+        const shouldContain = linkedSet.has(cat.id);
+        const alreadyContains = cat.regularAttendees.some(
+          (a) => a.toLowerCase() === cleanName.toLowerCase()
+        );
+        if (shouldContain === alreadyContains) continue;
+
+        const nextAttendees = shouldContain
+          ? [...cat.regularAttendees, cleanName].slice(0, 25)
+          : cat.regularAttendees.filter((a) => a.toLowerCase() !== cleanName.toLowerCase());
+
+        if (useCloud && user && firestoreCategories.some((fc) => fc.id === cat.id)) {
+          void updateMeetingCategory(cat.id, {
+            name: cat.name,
+            description: cat.description,
+            regularAttendees: nextAttendees,
+          }).catch(() => undefined);
+        } else {
+          setLocalCategories((prev) =>
+            prev.map((c) =>
+              c.id === cat.id ? { ...c, regularAttendees: nextAttendees, updatedAtMs: now } : c
+            )
+          );
+        }
+      }
+    },
+    [firestoreCategories, useCloud, user]
+  );
+
+  const handleCreateSpeaker = useCallback(
+    async (
+      input: Omit<SpeakerProfile, 'id' | 'ownerId' | 'createdAtMs' | 'updatedAtMs'>
+    ): Promise<string | null> => {
+      const cleanName = sanitizeSpeakerName(input.name);
+      if (!cleanName) return null;
+      const now = Date.now();
+      let createdId: string | null = null;
+
+      if (useCloud && user) {
+        try {
+          createdId = await createSpeakerProfile(user.uid, { ...input, name: cleanName });
+        } catch (err) {
+          setErrorMessage(err instanceof Error ? err.message : 'Failed to save speaker profile.');
+          return null;
+        }
+      } else {
+        createdId = `spk_${now}_${Math.random().toString(36).slice(2, 6)}`;
+        const nextProfile: SpeakerProfile = {
+          ...input,
+          id: createdId,
+          ownerId: 'local',
+          name: cleanName,
+          createdAtMs: now,
+          updatedAtMs: now,
+        };
+        setLocalSpeakers((prev) => [...prev, nextProfile]);
+      }
+
+      await syncSpeakerCategoriesBidirectional(cleanName, input.categoryIds);
+      return createdId;
+    },
+    [syncSpeakerCategoriesBidirectional, useCloud, user]
+  );
+
+  const handleUpdateSpeaker = useCallback(
+    async (
+      id: string,
+      input: Omit<SpeakerProfile, 'id' | 'ownerId' | 'createdAtMs' | 'updatedAtMs'>
+    ) => {
+      const cleanName = sanitizeSpeakerName(input.name) || 'Speaker';
+      const now = Date.now();
+
+      if (useCloud && user && firestoreSpeakers.some((s) => s.id === id)) {
+        await updateSpeakerProfile(id, { ...input, name: cleanName });
+      } else {
+        setLocalSpeakers((prev) =>
+          prev.map((s) => (s.id === id ? { ...s, ...input, name: cleanName, updatedAtMs: now } : s))
+        );
+      }
+
+      await syncSpeakerCategoriesBidirectional(cleanName, input.categoryIds);
+    },
+    [firestoreSpeakers, syncSpeakerCategoriesBidirectional, useCloud, user]
+  );
+
+  const handleDeleteSpeaker = useCallback(
+    async (id: string) => {
+      if (useCloud && firestoreSpeakers.some((s) => s.id === id)) {
+        await deleteSpeakerProfile(id);
+      }
+      setLocalSpeakers((prev) => prev.filter((s) => s.id !== id));
+    },
+    [firestoreSpeakers, useCloud]
+  );
+
+  const handleAutoIdentifyAllTranscripts = useCallback(async (): Promise<{
+    updatedSessions: number;
+    replacements: number;
+  }> => {
+    let updatedSessions = 0;
+    let replacements = 0;
+
+    for (const rec of recordings) {
+      if (rec.status === 'archived' || !rec.transcript) continue;
+      const res = autoIdentifyTranscriptSpeakers(
+        rec.transcript,
+        speakerProfilesRef.current,
+        rec.categoryId
+      );
+      if (res.replacements.length > 0 && res.transcript !== rec.transcript) {
+        updatedSessions += 1;
+        replacements += res.replacements.length;
+        await persistRecordingTranscriptEdit(rec.id, res.transcript);
+        if (rec.id === activeSavedRecordingId) {
+          transcriptRef.current = res.transcript;
+          setTranscript(res.transcript);
+        }
+      }
+    }
+
+    return { updatedSessions, replacements };
+  }, [activeSavedRecordingId, persistRecordingTranscriptEdit, recordings]);
+
+  const handleRenameSpeakerGlobally = useCallback(
+    async (oldName: string, newName: string, saveAsAlias: boolean): Promise<number> => {
+      const cleanNew = sanitizeSpeakerName(newName);
+      if (!cleanNew) return 0;
+      let updatedCount = 0;
+
+      for (const rec of recordings) {
+        if (rec.status === 'archived' || !rec.transcript) continue;
+        const nextTranscript = renameSpeakerInTranscript(rec.transcript, oldName, cleanNew);
+        if (nextTranscript !== rec.transcript) {
+          updatedCount += 1;
+          await persistRecordingTranscriptEdit(rec.id, nextTranscript);
+          if (rec.id === activeSavedRecordingId) {
+            transcriptRef.current = nextTranscript;
+            setTranscript(nextTranscript);
+          }
+        }
+      }
+
+      if (saveAsAlias) {
+        const cleanOld = sanitizeSpeakerName(oldName);
+        if (cleanOld && cleanOld.toLowerCase() !== cleanNew.toLowerCase()) {
+          const existingProfile = speakerProfilesRef.current.find(
+            (p) => p.name.toLowerCase() === cleanNew.toLowerCase()
+          );
+          if (existingProfile) {
+            const hasAlias = existingProfile.aliases.some(
+              (a) => a.toLowerCase() === cleanOld.toLowerCase()
+            );
+            if (!hasAlias) {
+              await handleUpdateSpeaker(existingProfile.id, {
+                name: existingProfile.name,
+                role: existingProfile.role,
+                company: existingProfile.company,
+                email: existingProfile.email,
+                notes: existingProfile.notes,
+                aliases: [...existingProfile.aliases, cleanOld].slice(0, 20),
+                categoryIds: existingProfile.categoryIds,
+                isSelf: existingProfile.isSelf,
+              });
+            }
+          } else {
+            await handleCreateSpeaker({
+              name: cleanNew,
+              role: '',
+              company: '',
+              email: '',
+              notes: '',
+              aliases: [cleanOld],
+              categoryIds: [],
+              isSelf: false,
+            });
+          }
+        }
+      }
+
+      return updatedCount;
+    },
+    [
+      activeSavedRecordingId,
+      handleCreateSpeaker,
+      handleUpdateSpeaker,
+      persistRecordingTranscriptEdit,
+      recordings,
+    ]
+  );
+
+  const handleAutoTagUncategorized = useCallback(async (): Promise<number> => {
+    const validIds = new Set(categoriesRef.current.map((c) => c.id));
+    const uncategorized = recordings.filter(
+      (r) => !r.categoryId || !validIds.has(r.categoryId)
+    );
+    let tagged = 0;
+    for (const rec of uncategorized) {
+      const inferred = inferCategoryForSession(
+        {
+          title: rec.title,
+          transcript: rec.transcript,
+          topics: rec.topics,
+        },
+        categoriesRef.current,
+        speakerProfilesRef.current
+      );
+      if (inferred) {
+        await handleTagRecordingCategory(rec.id, inferred.categoryId);
+        tagged += 1;
+      }
+    }
+    return tagged;
+  }, [handleTagRecordingCategory, recordings]);
+
   return (
     <div className="min-h-screen bg-[#F0F4F9] dark:bg-[#131314] text-[#1F1F1F] dark:text-[#E3E3E3] pb-16 md:pb-8">
       {/* Strict 3-Zone Compact Google Material 3 Top App Bar */}
@@ -3895,11 +4721,13 @@ function RecorderFlowApp() {
 
           <nav
             aria-label="Primary navigation"
-            className="hidden md:flex items-center gap-1.5 text-xs font-medium"
+            className="hidden md:flex items-center gap-1 text-xs font-medium"
           >
             {(
               [
                 { id: 'widget', label: 'Record' },
+                { id: 'categories', label: 'Categories' },
+                { id: 'speakers', label: 'Speakers' },
                 { id: 'sessions', label: 'Sessions' },
                 { id: 'actions', label: 'Actions' },
                 { id: 'settings', label: 'Settings' },
@@ -3911,7 +4739,7 @@ function RecorderFlowApp() {
                   key={item.id}
                   type="button"
                   onClick={() => setActiveView(item.id)}
-                  className={`rounded-full px-3.5 py-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`rounded-full px-3 py-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     active
                       ? 'bg-[#D3E3FD] text-[#041E49] dark:bg-[#004A77] dark:text-[#C2E7FF]'
                       : 'text-[#444746] dark:text-[#C4C7C5] hover:bg-[#F0F4F9] dark:hover:bg-[#282A2C] hover:text-[#1F1F1F] dark:hover:text-[#E3E3E3]'
@@ -4223,14 +5051,70 @@ function RecorderFlowApp() {
                   resolvedMemorySessions={resolvedMemorySessions}
                   activeSpeaker={activeSpeaker}
                   detectedParticipants={detectedParticipants}
+                  manualSpeakers={manualSpeakers}
                   detectedMeetingApp={detectedMeetingApp}
                   onSelectActiveSpeaker={handleSelectActiveSpeaker}
+                  onAddManualSpeaker={handleAddManualSpeaker}
+                  onRenameSpeaker={handleRenameSpeakerInActiveStudio}
+                  onChangeBlockSpeaker={handleChangeBlockSpeakerInActiveStudio}
+                  onLabelUnlabeledBlocks={handleLabelUnlabeledInActiveStudio}
+                  categories={categories}
+                  selectedCategoryId={activeCategoryId}
+                  onSelectCategory={handleSelectStudioCategory}
+                  onQuickCreateCategory={(name) =>
+                    handleCreateCategory({ name, description: '', regularAttendees: [] })
+                  }
                   onDeleteOrClearSession={handleDeleteOrClearActiveStudio}
                   onClearTranscript={() => handleClearRecordingTranscript(activeSavedRecordingId)}
                 />
               </div>
             </div>
           </div>
+        )}
+
+        {activeView === 'categories' && (
+          <CategoriesView
+            categories={categories}
+            recordings={recordings}
+            speakerProfiles={speakerProfiles}
+            briefings={categoryBriefings}
+            loadingBriefingCategoryId={loadingBriefingCategoryId}
+            briefingError={briefingError}
+            initialSelectedCategoryId={focusedCategoryId}
+            onCreateCategory={handleCreateCategory}
+            onUpdateCategory={handleUpdateCategory}
+            onDeleteCategory={handleDeleteCategory}
+            onTagRecordingCategory={handleTagRecordingCategory}
+            onGenerateBriefing={handleGenerateCategoryBriefing}
+            onStartRecordingInCategory={handleStartRecordingInCategory}
+            onOpenInStudio={handleOpenInStudio}
+            onRenameSpeakerInRecording={handleRenameSpeakerInRecording}
+            onChangeBlockSpeakerInRecording={handleChangeBlockSpeakerInRecording}
+            onNavigateToSpeaker={(speakerName) => {
+              setFocusedSpeakerName(speakerName);
+              setActiveView('speakers');
+            }}
+            onAutoTagUncategorized={handleAutoTagUncategorized}
+          />
+        )}
+
+        {activeView === 'speakers' && (
+          <SpeakersView
+            speakerProfiles={speakerProfiles}
+            categories={categories}
+            recordings={recordings}
+            initialSelectedSpeakerName={focusedSpeakerName}
+            onCreateSpeaker={handleCreateSpeaker}
+            onUpdateSpeaker={handleUpdateSpeaker}
+            onDeleteSpeaker={handleDeleteSpeaker}
+            onNavigateToCategory={(categoryId) => {
+              setFocusedCategoryId(categoryId);
+              setActiveView('categories');
+            }}
+            onOpenInStudio={handleOpenInStudio}
+            onAutoIdentifyAllTranscripts={handleAutoIdentifyAllTranscripts}
+            onRenameSpeakerGlobally={handleRenameSpeakerGlobally}
+          />
         )}
 
         {activeView === 'sessions' && (
@@ -4276,6 +5160,11 @@ function RecorderFlowApp() {
             onTogglePinMemory={handleTogglePinMemory}
             onPinMultipleMemory={handlePinMultipleMemory}
             onAskMemory={handleAskMemory}
+            categories={categories}
+            availableSpeakers={allKnownSpeakerNames}
+            onChangeRecordingCategory={handleTagRecordingCategory}
+            onRenameSpeakerInRecording={handleRenameSpeakerInRecording}
+            onChangeBlockSpeakerInRecording={handleChangeBlockSpeakerInRecording}
           />
         )}
 
@@ -4346,11 +5235,13 @@ function RecorderFlowApp() {
       {/* Compact Mobile Material 3 Navigation Bar */}
       <nav
         aria-label="Mobile navigation"
-        className="fixed bottom-0 left-0 right-0 z-40 grid h-14 grid-cols-4 items-center border-t border-[#E0E3E7] dark:border-[#282A2C] bg-[#F0F4F9]/95 dark:bg-[#1E1F20]/95 backdrop-blur-md md:hidden"
+        className="fixed bottom-0 left-0 right-0 z-40 grid h-14 grid-cols-6 items-center border-t border-[#E0E3E7] dark:border-[#282A2C] bg-[#F0F4F9]/95 dark:bg-[#1E1F20]/95 backdrop-blur-md md:hidden"
       >
         {(
           [
             { id: 'widget', label: 'Record', Icon: Mic },
+            { id: 'categories', label: 'Categories', Icon: FolderKanban },
+            { id: 'speakers', label: 'Speakers', Icon: Users },
             { id: 'sessions', label: 'Sessions', Icon: FolderClock },
             { id: 'actions', label: 'Actions', Icon: Zap },
             { id: 'settings', label: 'Settings', Icon: Settings },
@@ -4362,10 +5253,10 @@ function RecorderFlowApp() {
               key={id}
               type="button"
               onClick={() => setActiveView(id)}
-              className="flex h-full flex-col items-center justify-center gap-0.5 text-[11px] font-medium cursor-pointer"
+              className="flex h-full flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer"
             >
               <span
-                className={`flex h-6 w-12 items-center justify-center rounded-full transition-colors ${
+                className={`flex h-6 w-10 items-center justify-center rounded-full transition-colors ${
                   active
                     ? 'bg-[#D3E3FD] text-[#041E49] dark:bg-[#004A77] dark:text-[#C2E7FF]'
                     : 'text-[#444746] dark:text-[#C4C7C5]'

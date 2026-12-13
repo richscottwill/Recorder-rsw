@@ -10,13 +10,17 @@ import {
   Loader2,
   Mail,
   Paperclip,
+  Pencil,
   Pin,
+  Plus,
   RefreshCw,
   Search,
   Send,
   Square,
+  Tag,
   Trash2,
   Upload,
+  Users,
   X,
 } from 'lucide-react';
 import type {
@@ -25,12 +29,19 @@ import type {
   ContextAttachment,
   ExtractedNotes,
   MeetingAppKind,
+  MeetingCategory,
   PipelineStage,
   RecordingSession,
   TranscriptSource,
   TriggeredAction,
 } from '../types';
 import { formatFileSize } from '../lib/contextUtils';
+import {
+  extractTranscriptSpeakers,
+  nextGenericSpeakerLabel,
+  parseTranscriptBlocks,
+  sanitizeSpeakerName,
+} from '../lib/speakerUtils';
 import { TranscriptView } from './TranscriptView';
 
 export type StudioTab = 'notes' | 'transcript' | 'context' | 'action_output';
@@ -76,11 +87,21 @@ interface LiveStudioPanelProps {
   pinnedMemoryIds: string[];
   onTogglePinMemory: (id: string) => void;
   resolvedMemorySessions: ResolvedMemoryItem[];
-  // Live speaker vision attribution
+  // Live speaker vision & manual identification
   activeSpeaker?: string | null;
   detectedParticipants?: string[];
+  manualSpeakers?: string[];
   detectedMeetingApp?: MeetingAppKind;
   onSelectActiveSpeaker?: (speaker: string | null) => void;
+  onAddManualSpeaker?: (speakerName: string) => void;
+  onRenameSpeaker?: (oldName: string, newName: string) => void;
+  onChangeBlockSpeaker?: (blockIndex: number, nextSpeaker: string | null) => void;
+  onLabelUnlabeledBlocks?: (speakerName: string) => void;
+  // Category tagging (before, during, or after meeting)
+  categories?: MeetingCategory[];
+  selectedCategoryId?: string;
+  onSelectCategory?: (categoryId: string) => void;
+  onQuickCreateCategory?: (name: string) => Promise<string | null>;
   onDeleteOrClearSession?: () => Promise<void>;
   onClearTranscript?: () => Promise<void>;
 }
@@ -121,8 +142,17 @@ export const LiveStudioPanel: React.FC<LiveStudioPanelProps> = ({
   resolvedMemorySessions,
   activeSpeaker = null,
   detectedParticipants = [],
+  manualSpeakers = [],
   detectedMeetingApp = 'none',
   onSelectActiveSpeaker,
+  onAddManualSpeaker,
+  onRenameSpeaker,
+  onChangeBlockSpeaker,
+  onLabelUnlabeledBlocks,
+  categories = [],
+  selectedCategoryId = '',
+  onSelectCategory,
+  onQuickCreateCategory,
   onDeleteOrClearSession,
   onClearTranscript,
 }) => {
@@ -136,6 +166,14 @@ export const LiveStudioPanel: React.FC<LiveStudioPanelProps> = ({
   const [deletingSession, setDeletingSession] = useState(false);
   const [confirmClearTranscript, setConfirmClearTranscript] = useState(false);
   const [clearingTranscript, setClearingTranscript] = useState(false);
+  const [creatingCategoryInline, setCreatingCategoryInline] = useState(false);
+  const [inlineCategoryName, setInlineCategoryName] = useState('');
+  const [savingInlineCategory, setSavingInlineCategory] = useState(false);
+  const [showSpeakerEditor, setShowSpeakerEditor] = useState(false);
+  const [addingSpeakerInline, setAddingSpeakerInline] = useState(false);
+  const [newSpeakerInput, setNewSpeakerInput] = useState('');
+  const [renamingSpeaker, setRenamingSpeaker] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
   const filePickerRef = useRef<HTMLInputElement | null>(null);
 
   const fullTranscript = `${transcript} ${interimTranscript}`.trim();
@@ -143,6 +181,77 @@ export const LiveStudioPanel: React.FC<LiveStudioPanelProps> = ({
   const hasStudioContent = Boolean(fullTranscript || notes || actionResult || activeRecordingId);
   const wordCount = fullTranscript ? fullTranscript.split(/\s+/).filter(Boolean).length : 0;
   const totalContextCount = attachments.length + resolvedMemorySessions.length;
+
+  const selectedCategory = useMemo(
+    () => categories.find((cat) => cat.id === selectedCategoryId) || null,
+    [categories, selectedCategoryId]
+  );
+
+  const transcriptSpeakers = useMemo(() => extractTranscriptSpeakers(transcript), [transcript]);
+
+  const unlabeledBlockCount = useMemo(
+    () => parseTranscriptBlocks(transcript).filter((block) => !block.speaker).length,
+    [transcript]
+  );
+
+  const availableSpeakers = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    const push = (raw?: string | null) => {
+      if (!raw) return;
+      const clean = sanitizeSpeakerName(raw);
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      list.push(clean);
+    };
+    if (activeSpeaker) push(activeSpeaker);
+    for (const s of transcriptSpeakers) push(s.name);
+    for (const attendee of selectedCategory?.regularAttendees || []) push(attendee);
+    for (const p of detectedParticipants) push(p);
+    for (const m of manualSpeakers) push(m);
+    return list;
+  }, [activeSpeaker, detectedParticipants, manualSpeakers, selectedCategory, transcriptSpeakers]);
+
+  const nextGenericSpeaker = useMemo(
+    () => nextGenericSpeakerLabel(availableSpeakers),
+    [availableSpeakers]
+  );
+
+  const handleCreateInlineCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = inlineCategoryName.trim();
+    if (!clean || !onQuickCreateCategory) return;
+    setSavingInlineCategory(true);
+    try {
+      const createdId = await onQuickCreateCategory(clean);
+      if (createdId) {
+        onSelectCategory?.(createdId);
+      }
+      setInlineCategoryName('');
+      setCreatingCategoryInline(false);
+    } finally {
+      setSavingInlineCategory(false);
+    }
+  };
+
+  const handleSubmitNewSpeaker = (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = sanitizeSpeakerName(newSpeakerInput) || nextGenericSpeaker;
+    onAddManualSpeaker?.(clean);
+    onSelectActiveSpeaker?.(clean);
+    setNewSpeakerInput('');
+    setAddingSpeakerInline(false);
+  };
+
+  const handleCommitSpeakerRename = (oldName: string) => {
+    const clean = sanitizeSpeakerName(renameDraft);
+    if (!clean) return;
+    onRenameSpeaker?.(oldName, clean);
+    setRenamingSpeaker(null);
+    setRenameDraft('');
+  };
 
   const selectablePastSessions = useMemo(() => {
     const q = memoryFilter.trim().toLowerCase();
@@ -285,12 +394,80 @@ export const LiveStudioPanel: React.FC<LiveStudioPanelProps> = ({
             aria-label="Session title"
             className="w-full bg-transparent font-display text-base font-semibold text-[#1F1F1F] dark:text-[#E3E3E3] placeholder:text-[#747775] dark:placeholder:text-[#8E918F] focus:outline-none truncate"
           />
-          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[#444746] dark:text-[#9AA0A6] tabular-nums">
+          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-[#444746] dark:text-[#9AA0A6] tabular-nums">
             <span>{source === 'google_meet' ? 'Meet' : 'Recorder'}</span>
             {wordCount > 0 && (
               <>
                 <span aria-hidden="true">·</span>
                 <span>{wordCount} words</span>
+              </>
+            )}
+            {onSelectCategory && (
+              <>
+                <span aria-hidden="true">·</span>
+                {creatingCategoryInline ? (
+                  <form
+                    onSubmit={(e) => void handleCreateInlineCategory(e)}
+                    className="inline-flex items-center gap-1"
+                  >
+                    <input
+                      type="text"
+                      value={inlineCategoryName}
+                      onChange={(e) => setInlineCategoryName(e.target.value)}
+                      placeholder="New category..."
+                      aria-label="New category name"
+                      autoFocus
+                      className="w-32 rounded-lg border border-[#C4C7C5] dark:border-[#444746] bg-white dark:bg-[#131314] px-2 py-0.5 text-[11px] text-[#1F1F1F] dark:text-[#E3E3E3] focus:border-[#0B57D0] dark:focus:border-[#A8C7FA] focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={savingInlineCategory || !inlineCategoryName.trim()}
+                      className="rounded-full bg-[#0B57D0] dark:bg-[#A8C7FA] px-2 py-0.5 text-[11px] font-medium text-white dark:text-[#062E6F] disabled:opacity-45 cursor-pointer"
+                    >
+                      {savingInlineCategory ? '...' : 'Add'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCreatingCategoryInline(false);
+                        setInlineCategoryName('');
+                      }}
+                      className="text-[11px] text-[#747775] dark:text-[#9AA0A6] hover:text-[#1F1F1F] dark:hover:text-[#E3E3E3] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </form>
+                ) : (
+                  <label className="inline-flex items-center gap-1 text-[11px] text-[#444746] dark:text-[#C4C7C5]">
+                    <Tag className="h-3 w-3 text-[#0B57D0] dark:text-[#A8C7FA] shrink-0" />
+                    <select
+                      aria-label="Meeting category"
+                      value={selectedCategoryId}
+                      onChange={(e) => {
+                        if (e.target.value === '__create_new__') {
+                          setCreatingCategoryInline(true);
+                          return;
+                        }
+                        onSelectCategory(e.target.value);
+                      }}
+                      className="rounded-lg border border-transparent bg-transparent py-0 pr-1 font-medium text-[#1F1F1F] dark:text-[#E3E3E3] hover:border-[#C4C7C5] dark:hover:border-[#444746] focus:border-[#0B57D0] dark:focus:border-[#A8C7FA] focus:outline-none cursor-pointer"
+                    >
+                      <option value="" className="bg-white dark:bg-[#1E1F20]">
+                        Uncategorized
+                      </option>
+                      {categories.map((cat) => (
+                        <option key={cat.id} value={cat.id} className="bg-white dark:bg-[#1E1F20]">
+                          {cat.name}
+                        </option>
+                      ))}
+                      {onQuickCreateCategory && (
+                        <option value="__create_new__" className="bg-white dark:bg-[#1E1F20]">
+                          + New category...
+                        </option>
+                      )}
+                    </select>
+                  </label>
+                )}
               </>
             )}
           </div>
@@ -569,7 +746,25 @@ export const LiveStudioPanel: React.FC<LiveStudioPanelProps> = ({
                   </>
                 )}
               </div>
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(onRenameSpeaker || onChangeBlockSpeaker || onSelectActiveSpeaker) && (
+                  <button
+                    type="button"
+                    onClick={() => setShowSpeakerEditor((prev) => !prev)}
+                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                      showSpeakerEditor
+                        ? 'bg-[#D3E3FD] text-[#041E49] dark:bg-[#004A77] dark:text-[#C2E7FF]'
+                        : 'border border-[#C4C7C5] dark:border-[#444746] text-[#1F1F1F] dark:text-[#E3E3E3] hover:bg-[#F0F4F9] dark:hover:bg-[#282A2C]'
+                    }`}
+                  >
+                    <Users className="h-3 w-3" />
+                    <span>
+                      Speakers
+                      {transcriptSpeakers.length > 0 ? ` (${transcriptSpeakers.length})` : ''}
+                    </span>
+                  </button>
+                )}
+
                 {!isLiveCapture && fullTranscript && onClearTranscript && (
                   confirmClearTranscript ? (
                     <div className="inline-flex items-center gap-1">
@@ -650,15 +845,20 @@ export const LiveStudioPanel: React.FC<LiveStudioPanelProps> = ({
               </div>
             </div>
 
-            {detectedParticipants.length > 0 && (stage === 'recording' || stage === 'paused') && (
+            {/* Live Active Speaker Switcher (during or before recording, or when Speakers panel is open) */}
+            {onSelectActiveSpeaker && (isLiveCapture || showSpeakerEditor || availableSpeakers.length > 0) && (
               <div className="flex flex-wrap items-center gap-1.5">
-                {detectedParticipants.map((name) => {
-                  const isActive = activeSpeaker === name;
+                <span className="text-[11px] font-medium text-[#444746] dark:text-[#9AA0A6] mr-0.5">
+                  {isLiveCapture ? 'Speaking now:' : 'Next speaker:'}
+                </span>
+
+                {availableSpeakers.map((name) => {
+                  const isActive = activeSpeaker?.toLowerCase() === name.toLowerCase();
                   return (
                     <button
                       key={name}
                       type="button"
-                      onClick={() => onSelectActiveSpeaker?.(isActive ? null : name)}
+                      onClick={() => onSelectActiveSpeaker(isActive ? null : name)}
                       className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
                         isActive
                           ? 'bg-[#D3E3FD] text-[#041E49] dark:bg-[#004A77] dark:text-[#C2E7FF]'
@@ -669,6 +869,188 @@ export const LiveStudioPanel: React.FC<LiveStudioPanelProps> = ({
                     </button>
                   );
                 })}
+
+                {addingSpeakerInline ? (
+                  <form
+                    onSubmit={handleSubmitNewSpeaker}
+                    className="inline-flex items-center gap-1"
+                  >
+                    <input
+                      type="text"
+                      value={newSpeakerInput}
+                      onChange={(e) => setNewSpeakerInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') {
+                          setAddingSpeakerInline(false);
+                          setNewSpeakerInput('');
+                        }
+                      }}
+                      placeholder={nextGenericSpeaker}
+                      aria-label="New speaker name"
+                      autoFocus
+                      className="w-28 rounded-full border border-[#C4C7C5] dark:border-[#444746] bg-white dark:bg-[#131314] px-2.5 py-0.5 text-[11px] text-[#1F1F1F] dark:text-[#E3E3E3] focus:border-[#0B57D0] dark:focus:border-[#A8C7FA] focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      className="rounded-full bg-[#0B57D0] dark:bg-[#A8C7FA] px-2 py-0.5 text-[11px] font-medium text-white dark:text-[#062E6F] cursor-pointer"
+                    >
+                      Set
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAddingSpeakerInline(false);
+                        setNewSpeakerInput('');
+                      }}
+                      aria-label="Cancel add speaker"
+                      className="text-[#747775] dark:text-[#9AA0A6] hover:text-[#1F1F1F] dark:hover:text-[#E3E3E3] cursor-pointer"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </form>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setAddingSpeakerInline(true)}
+                    className="inline-flex items-center gap-1 rounded-full border border-dashed border-[#C4C7C5] dark:border-[#444746] px-2.5 py-0.5 text-[11px] font-medium text-[#0B57D0] dark:text-[#A8C7FA] hover:bg-[#F0F4F9] dark:hover:bg-[#282A2C] cursor-pointer"
+                  >
+                    <Plus className="h-3 w-3" />
+                    <span>Add speaker</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Speaker Identification & Bulk Rename Editor Panel */}
+            {showSpeakerEditor && (
+              <div className="rounded-2xl border border-[#E0E3E7] dark:border-[#333537] bg-[#F8FAFD] dark:bg-[#131314] p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="font-display text-xs font-semibold text-[#1F1F1F] dark:text-[#E3E3E3]">
+                      Speaker Identification
+                    </h4>
+                    <p className="text-[11px] text-[#444746] dark:text-[#9AA0A6]">
+                      Rename speakers across the transcript or click any name below to edit one turn.
+                    </p>
+                  </div>
+                  {unlabeledBlockCount > 0 && onLabelUnlabeledBlocks && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onLabelUnlabeledBlocks(activeSpeaker || nextGenericSpeaker)
+                      }
+                      className="rounded-full border border-[#C4C7C5] dark:border-[#444746] bg-white dark:bg-[#1E1F20] px-2.5 py-1 text-[11px] font-medium text-[#1F1F1F] dark:text-[#E3E3E3] hover:bg-[#F0F4F9] dark:hover:bg-[#282A2C] cursor-pointer whitespace-nowrap"
+                    >
+                      Label {unlabeledBlockCount} unlabeled as{' '}
+                      {activeSpeaker || nextGenericSpeaker}
+                    </button>
+                  )}
+                </div>
+
+                {transcriptSpeakers.length === 0 ? (
+                  <p className="text-xs text-[#444746] dark:text-[#9AA0A6]">
+                    No speaker labels in this transcript yet. Pick a speaker above before speaking, or click Label on any paragraph below.
+                  </p>
+                ) : (
+                  <ul className="divide-y divide-[#E0E3E7] dark:divide-[#282A2C] rounded-xl border border-[#E0E3E7] dark:border-[#333537] bg-white dark:bg-[#1E1F20]">
+                    {transcriptSpeakers.map((entry) => {
+                      const isRenaming = renamingSpeaker === entry.name;
+                      const attendeeSuggestions = (selectedCategory?.regularAttendees || []).filter(
+                        (a) => a.toLowerCase() !== entry.name.toLowerCase()
+                      );
+
+                      return (
+                        <li key={entry.name} className="px-3 py-2 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="font-display text-xs font-semibold text-[#0B57D0] dark:text-[#A8C7FA] truncate">
+                                {entry.name}
+                              </span>
+                              <span className="text-[11px] text-[#444746] dark:text-[#9AA0A6] tabular-nums">
+                                {entry.turnCount} {entry.turnCount === 1 ? 'turn' : 'turns'}
+                              </span>
+                            </div>
+
+                            {!isRenaming ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRenamingSpeaker(entry.name);
+                                  setRenameDraft(entry.name);
+                                }}
+                                className="inline-flex items-center gap-1 rounded-full border border-[#C4C7C5] dark:border-[#444746] px-2.5 py-0.5 text-[11px] font-medium text-[#1F1F1F] dark:text-[#E3E3E3] hover:bg-[#F0F4F9] dark:hover:bg-[#282A2C] cursor-pointer"
+                              >
+                                <Pencil className="h-3 w-3" />
+                                <span>Rename</span>
+                              </button>
+                            ) : (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  value={renameDraft}
+                                  onChange={(e) => setRenameDraft(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Escape') {
+                                      setRenamingSpeaker(null);
+                                      setRenameDraft('');
+                                    } else if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      handleCommitSpeakerRename(entry.name);
+                                    }
+                                  }}
+                                  placeholder="e.g. John"
+                                  aria-label={`Rename ${entry.name}`}
+                                  autoFocus
+                                  className="w-36 rounded-lg border border-[#C4C7C5] dark:border-[#444746] bg-[#F8FAFD] dark:bg-[#131314] px-2 py-0.5 text-xs text-[#1F1F1F] dark:text-[#E3E3E3] focus:border-[#0B57D0] dark:focus:border-[#A8C7FA] focus:outline-none"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={!sanitizeSpeakerName(renameDraft)}
+                                  onClick={() => handleCommitSpeakerRename(entry.name)}
+                                  className="rounded-full bg-[#0B57D0] dark:bg-[#A8C7FA] px-2.5 py-0.5 text-[11px] font-medium text-white dark:text-[#062E6F] disabled:opacity-45 cursor-pointer"
+                                >
+                                  Apply
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setRenamingSpeaker(null);
+                                    setRenameDraft('');
+                                  }}
+                                  className="text-[11px] text-[#747775] dark:text-[#9AA0A6] hover:text-[#1F1F1F] dark:hover:text-[#E3E3E3] cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            )}
+                          </div>
+
+                          {isRenaming && attendeeSuggestions.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1">
+                              <span className="text-[11px] text-[#747775] dark:text-[#9AA0A6] mr-1">
+                                Regular attendees:
+                              </span>
+                              {attendeeSuggestions.map((attendee) => (
+                                <button
+                                  key={attendee}
+                                  type="button"
+                                  onClick={() => {
+                                    onRenameSpeaker?.(entry.name, attendee);
+                                    setRenamingSpeaker(null);
+                                    setRenameDraft('');
+                                  }}
+                                  className="rounded-full border border-[#C4C7C5] dark:border-[#444746] bg-[#F8FAFD] dark:bg-[#131314] px-2 py-0.5 text-[11px] font-medium text-[#1F1F1F] dark:text-[#E3E3E3] hover:border-[#0B57D0] dark:hover:border-[#A8C7FA] hover:text-[#0B57D0] dark:hover:text-[#A8C7FA] cursor-pointer"
+                                >
+                                  {attendee}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
               </div>
             )}
 
@@ -676,6 +1058,10 @@ export const LiveStudioPanel: React.FC<LiveStudioPanelProps> = ({
               transcript={transcript}
               interimTranscript={interimTranscript}
               activeSpeaker={activeSpeaker}
+              editable={Boolean(onRenameSpeaker || onChangeBlockSpeaker)}
+              availableSpeakers={availableSpeakers}
+              onRenameSpeaker={onRenameSpeaker}
+              onChangeBlockSpeaker={onChangeBlockSpeaker}
             />
           </div>
         )}
